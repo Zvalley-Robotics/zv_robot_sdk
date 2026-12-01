@@ -1,23 +1,21 @@
 # Resolve the packaged SDK when this example is run directly.
 import pathlib as _sdk_pathlib
 import sys as _sdk_sys
-_sdk_sys.path.insert(0, str(_sdk_pathlib.Path(__file__).resolve().parents[2] / "libs" / "python"))
 
-import signal
-import threading
 
 _sdk_sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[1]))
 import dds_options
+from example_runtime import load_sdk, stop_event
 
-import zv_robot_sdk_python as zv
+zv = load_sdk(prefer_bundled=True)
 
 print(f"zv_robot_sdk_python version: {zv.__version__}")
 
 # 与 robot_external_bridge 的 /robot/imu/nav_all 对应（DDS 话题名 = rt + ROS2 路径）。
 NAV_ALL_TOPIC = "rt/robot/imu/nav_all"
-# 桥接配置：reliability=reliable, history=keep_last, depth=10。
-NAV_ALL_QUEUE_LEN = 10
-NAV_ALL_RELIABLE = True
+# 订阅 QoS：reliability=best_effort, history=keep_last, depth=5。
+NAV_ALL_QUEUE_LEN = 5
+NAV_ALL_RELIABLE = False
 
 
 def Handler(nav_msg: zv.NavAll_):
@@ -55,9 +53,7 @@ def main():
     dds_options.init(zv, args)
     subscriber = zv.ChannelSubscriber_NavAll_(NAV_ALL_TOPIC)
     subscriber.InitChannel(Handler, NAV_ALL_QUEUE_LEN, NAV_ALL_RELIABLE)
-    stopped = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stopped.set())
+    stopped = stop_event()
     try:
         stopped.wait()
     finally:

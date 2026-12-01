@@ -13,13 +13,15 @@
  * 命令（每次只允许一个）：
  *   --cmd_vel="vx vy vyaw"        底盘速度(m/s,rad/s)。非零：20Hz 持续发布，收到
  *                                 SIGINT/SIGTERM 后发零速停止；"0 0 0"：单帧零速。
- *   --head="pitch yaw"            头部绝对模式(度)
- *   --waist="x z ry rz"           腰部相对模式（x/z∈[-1,1]，ry/rz 弧度）
+ *   --head="pitch yaw"            头部控制(度)，默认绝对模式
+ *   --waist="x z ry rz"           腰部控制（x/z∈[-1,1]，ry/rz 弧度），默认相对模式
  *   --arm="left|right|both j1..j7" 手臂绝对关节角(弧度)；both 时同一组 7 值下发双臂
  *   --arm_pose="left|right x y z rx ry rz" 手臂目标位姿（x/y/z 米，rx/ry/rz 弧度）
  *   --arm_pose="both 左臂6值 右臂6值" 双臂独立目标，使用各臂当前工作坐标系
  *   --release="all|head|waist|arm|cmd_vel"  释放控制权（is_enable=0；cmd_vel 为零速）
  * 修饰符：
+ *   --absolute / --relative       选择头部或腰部的绝对/相对模式，二者互斥
+ *                                 相对模式在 DDS 匹配后发布一帧
  *   --actuate                     实际下发；缺省为演练（仅打印，不下发）
  *
  * 安全说明：默认为演练（dry-run）模式，只打印将要发送的指令，不下发；
@@ -59,6 +61,8 @@ static const std::string WAIST_AUTO_MSG_TOPIC = "rt/remote_control/waist_auto_ms
 static constexpr auto kPublishPeriod = std::chrono::milliseconds(50);
 // 一次性命令的突发帧数：20 帧 ≈ 1s，兼顾 DDS 发现与指令送达
 static constexpr int kOneShotFrames = 20;
+// 相对指令只有一帧，先等待 DDS 发现订阅者。
+static constexpr auto kRelativeMatchTimeout = std::chrono::seconds(1);
 
 static bool g_actuate = false;                         // 是否真正下发指令
 static volatile std::sig_atomic_t g_keep_running = 1;  // 持续发布循环开关
@@ -93,9 +97,10 @@ static void PrintHelp(std::ostream & os)
     os << "用法: t3ActionDemo --actuate?  <命令>\n"
           "  --cmd_vel=\"vx vy vyaw\"         "
           "底盘速度，非零持续发布，Ctrl+C/停止后发零速\n"
-          "  --head=\"pitch yaw\"             头部绝对模式(度)\n"
-          "  --waist=\"x z ry rz\"            腰部相对模式(x/z∈[-1,1]，ry/rz "
-          "弧度)\n"
+          "  --head=\"pitch yaw\"             头部控制(度)，默认绝对模式\n"
+          "  --waist=\"x z ry rz\"            腰部控制(x/z∈[-1,1]，ry/rz "
+          "弧度)，默认相对模式\n"
+          "  --absolute / --relative         选择头部/腰部控制模式，相对模式发布一帧\n"
           "  --arm=\"left|right|both j1..j7\"  手臂绝对关节角(弧度)，both "
           "下发双臂\n"
           "  --arm_pose=\"left|right x y z rx ry rz\"  手臂目标位姿(x/y/z "
@@ -149,7 +154,8 @@ struct Options
 {
     bool use_config = false;
     bool actuate = false;
-    std::string command;  // 空 / help / cmd_vel / head / waist / arm / release
+    int is_absolute = -1;  // 未指定时头部默认绝对，腰部默认相对
+    std::string command;   // 空 / help / cmd_vel / head / waist / arm / release
     // arm_pose 为新增的手臂末端位姿命令。
     std::string value;
 };
@@ -200,6 +206,14 @@ static bool ParseArguments(int argc, char ** argv, Options & opt, std::string & 
             opt.actuate = true;
             continue;
         }
+        if (key == "absolute" || key == "relative") {
+            if (has_value || opt.is_absolute != -1) {
+                err = "--absolute / --relative 不接受取值且只能指定一个";
+                return false;
+            }
+            opt.is_absolute = key == "absolute" ? 1 : 0;
+            continue;
+        }
         if (key == "cmd_vel" || key == "head" || key == "waist" || key == "arm" || key == "arm_pose" ||
             key == "release") {
             if (!has_value || value.empty()) {
@@ -212,6 +226,10 @@ static bool ParseArguments(int argc, char ** argv, Options & opt, std::string & 
             continue;
         }
         err = "未知参数: " + arg;
+        return false;
+    }
+    if (opt.is_absolute != -1 && opt.command != "head" && opt.command != "waist") {
+        err = "--absolute / --relative 仅用于头部或腰部控制";
         return false;
     }
     return true;
@@ -250,6 +268,29 @@ static void PublishBurst(ChannelPublisher<MSG> & publisher, const MSG & msg, int
         }
         std::this_thread::sleep_for(kPublishPeriod);
     }
+}
+
+template <typename MSG>
+static bool PublishHeadWaist(ChannelPublisher<MSG> & publisher, const MSG & msg, bool is_absolute)
+{
+    if (is_absolute) {
+        PublishBurst(publisher, msg);
+        return true;
+    }
+    if (!g_actuate) {
+        return true;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + kRelativeMatchTimeout;
+    while (publisher.GetMatchedSubscriberCount() == 0) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            std::cerr << publisher.GetChannelName() << ": 未匹配到 DDS 订阅者" << std::endl;
+            return false;
+        }
+        std::this_thread::sleep_for(kPublishPeriod);
+    }
+    PublishBurst(publisher, msg, 1);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -299,32 +340,35 @@ static int RunCmdVel(double vx, double vy, double vyaw)
     return 0;
 }
 
-static int RunHead(float pitch, float yaw)
+static int RunHead(float pitch, float yaw, bool is_absolute)
 {
     ChannelPublisher<remote_control_interfaces::msg::dds_::HeadAutoMsg_> publisher(HEAD_AUTO_MSG_TOPIC);
     publisher.InitChannel();
 
     remote_control_interfaces::msg::dds_::HeadAutoMsg_ msg;
     msg.is_enable_(1);
-    msg.is_absolute_(1);  // 1 绝对模式（pitch/yaw 单位为度）
+    msg.is_absolute_(is_absolute ? 1 : 0);  // 1 绝对模式，0 相对模式
     msg.do_ready_(0);
     msg.pitch_(pitch);
     msg.yaw_(yaw);
 
-    std::cout << "[head] 绝对 pitch=" << pitch << "° yaw=" << yaw << "° " << ModeLabel() << std::endl;
-    PublishBurst(publisher, msg);
+    std::cout << "[head] " << (is_absolute ? "绝对" : "相对") << " pitch=" << pitch << "° yaw=" << yaw << "° "
+              << ModeLabel() << std::endl;
+    if (!PublishHeadWaist(publisher, msg, is_absolute)) {
+        return 1;
+    }
     std::cout << "[head] 发送完成" << std::endl;
     return 0;
 }
 
-static int RunWaist(const std::vector<float> & v)
+static int RunWaist(const std::vector<float> & v, bool is_absolute)
 {
     ChannelPublisher<remote_control_interfaces::msg::dds_::WaistAutoMsg_> publisher(WAIST_AUTO_MSG_TOPIC);
     publisher.InitChannel();
 
     remote_control_interfaces::msg::dds_::WaistAutoMsg_ msg;
     msg.is_enable_(1);
-    msg.is_absolute_(0);  // 0 相对模式
+    msg.is_absolute_(is_absolute ? 1 : 0);  // 1 绝对模式，0 相对模式
     msg.do_ready_(0);
     msg.x_(v[0]);
     msg.z_(v[1]);
@@ -332,9 +376,11 @@ static int RunWaist(const std::vector<float> & v)
     msg.rz_(v[3]);
     msg.is_joint_(0);
 
-    std::cout << "[waist] 相对 x=" << v[0] << " z=" << v[1] << " ry=" << v[2] << " rz=" << v[3] << " " << ModeLabel()
-              << std::endl;
-    PublishBurst(publisher, msg);
+    std::cout << "[waist] " << (is_absolute ? "绝对" : "相对") << " x=" << v[0] << " z=" << v[1] << " ry=" << v[2]
+              << " rz=" << v[3] << " " << ModeLabel() << std::endl;
+    if (!PublishHeadWaist(publisher, msg, is_absolute)) {
+        return 1;
+    }
     std::cout << "[waist] 发送完成" << std::endl;
     return 0;
 }
@@ -520,10 +566,10 @@ int main(int argc, char ** argv)
         return RunCmdVel(nums[0], nums[1], nums[2]);
     }
     if (opt.command == "head") {
-        return RunHead(nums[0], nums[1]);
+        return RunHead(nums[0], nums[1], opt.is_absolute != 0);
     }
     if (opt.command == "waist") {
-        return RunWaist(nums);
+        return RunWaist(nums, opt.is_absolute == 1);
     }
     if (opt.command == "arm") {
         return RunArm(arm_side, nums);

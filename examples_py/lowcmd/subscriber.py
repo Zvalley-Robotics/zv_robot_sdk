@@ -1,15 +1,13 @@
 # Resolve the packaged SDK when this example is run directly.
 import pathlib as _sdk_pathlib
 import sys as _sdk_sys
-_sdk_sys.path.insert(0, str(_sdk_pathlib.Path(__file__).resolve().parents[2] / "libs" / "python"))
 
-import signal
-import threading
 
 _sdk_sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[1]))
 import dds_options
+from example_runtime import load_sdk, stop_event
 
-import zv_robot_sdk_python as zv
+zv = load_sdk(prefer_bundled=True)
 
 print(f"zv_robot_sdk_python version: {zv.__version__}")
 
@@ -45,9 +43,7 @@ def main():
     dds_options.init(zv, args)
     subscriber = zv.ChannelSubscriber_JointStates_(LOW_STATE_TOPIC)
     subscriber.InitChannel(Handler, LOW_STATE_QUEUE_LEN, LOW_STATE_RELIABLE)
-    stopped = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stopped.set())
+    stopped = stop_event()
     try:
         stopped.wait()
     finally:

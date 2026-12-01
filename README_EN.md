@@ -54,7 +54,7 @@ High-level service operations also require the corresponding services on the rob
 
 Zvalley Robot SDK provides both **high-level services** and **low-level services**, using different communication patterns to meet their respective real-time requirements. High-level services control overall robot behavior, such as mode switching, omnidirectional movement, composite actions, and head control. These commands use RPC request/response calls, which suit one-time or low-frequency operations. Low-level services handle real-time data and low-level control, including high-frequency motor and IMU data acquisition and direct motor control. These interfaces use DDS publish/subscribe communication for continuous, high-speed data exchange.
 
-High-level and low-level motion control interfaces are compatible with motion control version `v1.2.21`.
+High-level and low-level motion control interfaces are compatible with motion control version `v1.2.26`.
 
 ## High-Level Service Interfaces
 
@@ -129,6 +129,8 @@ Place `cyclonedds_localhost.xml` in the same directory as the JSON file.
 
 The example configuration is in `examples/config/` and includes JSON and XML files. The bundled `dds.json` uses domain ID `10`.
 The XML binds to the local `lo` interface and uses unicast for communication on the same host; modify the configuration for the actual network when communicating across hosts.
+For T4 DDS bridging, set `domain_id` to `100` and `dds_uri` to `file://./cyclonedds_bridge_whitelist.xml`.
+The address configured in the XML must match the local bridge interface.
 
 When initializing with a network interface, the domain ID is selected through the `ZV_DDS_DOMAIN_ID` environment variable, defaulting to domain 0 when it is unset. When using a configuration file, the domain ID comes from the file.
 
@@ -149,9 +151,9 @@ zv::robot::ChannelFactory::Instance()->Init(std::string("examples/config/dds.jso
 
 | Function | CreateRecvChannel |
 |-----------|------|
-| Prototype | Channel pointer CreateRecvChannel(const std::string& name, std::function<void(const void*)> callback, int32_t queue_len = 0, bool reliable = true) |
+| Prototype | Channel pointer CreateRecvChannel(const std::string& name, std::function<void(const void*)> callback, int32_t queue_len = 0, bool reliable = true, bool transient_local = false) |
 | Description | Creates a receiving channel with the specified name and message type MSG |
-| Parameters | name: channel name; callback: callback invoked when a message arrives; queue_len: sets the DDS KeepLast history depth when greater than 0, or retains the default history policy when 0; reliable: true for reliable delivery, false for best-effort delivery |
+| Parameters | name: channel name; callback: callback invoked when a message arrives; queue_len: sets the DDS KeepLast history depth when greater than 0, or retains the default history policy when 0; reliable: true for reliable delivery, false for best-effort delivery. Set transient_local to true to receive samples retained by a compatible publisher |
 | Returns | Pointer to the templated channel |
 | Notes | Callbacks run on the DDS receive thread and should avoid time-consuming work; queue_len only changes the DDS history depth and does not create a separate processing thread |
 
@@ -240,9 +242,9 @@ Subscribes to messages of a specified type.
 
 | Function | InitChannel |
 |-----------|------|
-| Prototype | void InitChannel(const std::function<void(const void*)>& handler, int64_t queue_len = 0, bool reliable = true) |
+| Prototype | void InitChannel(const std::function<void(const void*)>& handler, int64_t queue_len = 0, bool reliable = true, bool transient_local = false) |
 | Description | Initializes the channel to receive and process messages |
-| Parameters | handler: callback invoked when a message arrives; queue_len: sets the DDS KeepLast history depth when greater than 0, or retains the default history policy when 0; reliable: true for reliable delivery, false for best-effort delivery |
+| Parameters | handler: callback invoked when a message arrives; queue_len: sets the DDS KeepLast history depth when greater than 0, or retains the default history policy when 0; reliable: true for reliable delivery, false for best-effort delivery. Set transient_local to true to receive samples retained by a compatible publisher |
 | Returns | None |
 | Notes | Callbacks run on the DDS receive thread and should avoid time-consuming work; queue_len only changes the DDS history depth and does not create a separate processing thread |
 
@@ -374,7 +376,7 @@ uint8 priority
 | config | `getup` | `stand` / `lie` / `face` | Set the preparation posture: get up from standing / a lying position / a prone position |
 | config | `nav` | `manual` / `auto` / `follow` | Set the navigation mode |
 | config | `speed` | `std` / `high` | Set the speed mode |
-| config | `mode` | `rl` / `mix` / `spec` / `mocap` / `app` | Set the control mode |
+| config | `mode` | `rl` / `spec` / `mocap` / `app` | Set the control mode |
 | reset | `reset_fault` | — | Submit a fault reset intent |
 
 **status Values**
@@ -495,6 +497,23 @@ string fault_reason
 | STATE_DAMP (11) | Damping |
 | STATE_SHUTDOWN (12) | Shutdown |
 
+**Reliable Intent Requests and Acknowledgments**
+
+`robot_interfaces/msg/RobotIntentRequest` contains a `request_id` and the original `RobotIntent`.
+Use a unique, nonempty ID for each logical request and reuse that ID when retrying. The gateway returns
+`robot_interfaces/msg/RobotIntentAck` with `request_id`, `source`, `status`, and `detail`.
+A `status` of `RECEIVED (0)`, `DUPLICATE (1)`, or `REJECTED (2)` reports the gateway's decision.
+Check the robot state to confirm the result of the action.
+The SDK's `ReliableIntentClient` takes the request and acknowledgment DDS topics specified by the firmware configuration.
+It matches acknowledgments by request ID and source and retries the same request before the timeout.
+On T4, reliable intent requests and acknowledgments use the ROS2 topics `/robot/input/intent_reliable` and `/robot/input/intent_ack`,
+which correspond to the DDS topics `rt/robot/input/intent_reliable` and `rt/robot/input/intent_ack`.
+
+**All Models and Controlled Models**
+
+- The ROS2 topic `/robot/rl_manager/models` provides the full list. It corresponds to DDS topic `rt/robot/rl_manager/models` and uses `robot_interfaces/msg/RlModelList`. The `models` field lists all RL models registered on the current platform. The message also provides `runtime_platform` and `default_model_name`. See `examples/highcmd/rl_model_list_subscriber.cpp` for the C++ example.
+- Query the controlled models with sport RPC 7002 through `LocoClient::GetControlledModels`. It returns the model names configured in `zv_apid`. The existing `GetSupportedModels` method also returns the controlled models.
+
 **3. RobotIntent Publishing Example**
 
 Example: `examples/highcmd/intent_publisher.cpp`
@@ -527,10 +546,9 @@ example::InitDds(options.network_interface, options.use_config);
 zv::robot::ChannelPublisher<robot_interfaces::msg::dds_::RobotIntent_> publisher("rt/robot/input/intent");
 publisher.InitChannel();
 
-// 4. Register stop signals; Stop sets running to 0 so the publishing loop exits
-std::signal(SIGINT, Stop);
-std::signal(SIGTERM, Stop);
-Wait(500);  // Allow DDS discovery so a single message can also reach existing subscribers.
+// 4. Register stop handlers and allow time for DDS discovery
+example::InstallStopHandler();
+example::SleepFor(std::chrono::milliseconds(500));
 
 // 5. Update the timestamp before each publication, setting seconds and nanoseconds separately
 const auto stamp = [&] {
@@ -542,15 +560,15 @@ const auto stamp = [&] {
 };
 
 // 6. Publish the same kind of intent at the configured count and period; count=0 continues until a stop signal arrives
-for (int sent = 0; running && (count == 0 || sent < count); ++sent) {
+for (int sent = 0; !example::StopRequested() && (count == 0 || sent < count); ++sent) {
     stamp();
     publisher.Write(intent);
     std::cout << "Published rt/robot/input/intent count=" << sent + 1 << std::endl;
-    if (count == 0 || sent + 1 < count) Wait(period);
+    if (count == 0 || sent + 1 < count) example::SleepFor(std::chrono::milliseconds(period));
 }
 
 // 7. Send one zero-velocity motion intent when continuous publication ends or a stop signal arrives
-if ((count == 0 || !running) && intent.intent_type_() == "motion") {
+if ((count == 0 || example::StopRequested()) && intent.intent_type_() == "motion") {
     intent.linear_x_mps_(0);
     intent.linear_y_mps_(0);
     intent.angular_z_radps_(0);
@@ -620,7 +638,7 @@ int main()
 
 **5. Battery Information Subscription Example**
 
-ROS2 topic `/robot/battery/battery_info` corresponds to DDS topic `rt/robot/battery/battery_info`,
+ROS2 topic `/robot/battery/info` corresponds to DDS topic `rt/robot/battery/info`,
 with message type `robot_interfaces::msg::dds_::BatteryInfo_`. Use the same domain ID and network interface as the battery publisher.
 When using a DDS bridge, ensure that the topic is configured for bridging. The subscription only receives data and does not send motion commands.
 
@@ -636,7 +654,7 @@ int main()
     using BatteryInfo = robot_interfaces::msg::dds_::BatteryInfo_;
     // Initialize the same DDS domain and network interface as the robot.
     ChannelFactory::Instance()->Init(0);
-    ChannelSubscriber<BatteryInfo> subscriber("rt/robot/battery/battery_info");
+    ChannelSubscriber<BatteryInfo> subscriber("rt/robot/battery/info");
     subscriber.InitChannel([](const void * message) {
         const auto & battery = *static_cast<const BatteryInfo *>(message);
         // Raw total voltage, current, and SOC resolutions are 0.1 V, 0.1 A, and 0.1%, respectively.
@@ -721,6 +739,17 @@ and using `McapMessage::DecodeJson()` to preview application fields.
 `McapMessage::DecodeSchemaJson()` parses CDR1 using embedded ROS2 message definitions without classifying business data by topic name.
 `DownloadRecording()` and `StopAndDownload()` download both the MCAP file and `metadata.yaml` from the same directory on the robot.
 Metadata is saved in the same local directory as the MCAP file. Use a separate directory for each recording; success is returned only when both files have been downloaded successfully.
+
+## Audio Playback Interface
+
+Use `zv::robot::AudioRkClient::PublishRequest` to submit an RK playback request (`audio_rk` RPC 6101).
+The server publishes the request on the ROS2 topic `/robot/audio/request` with the message type `robot_interfaces/msg/AudioRequest`.
+Set `kind` to 1 for a prompt sound, 2 for a file, or 3 for text-to-speech. The `name` field holds the prompt identifier, file path, or text, respectively.
+The default `priority` is 100, and the default `interrupt` is false.
+
+An RPC return code of 0 and `success=true` indicate that the request was submitted. Playback status comes from `/robot/audio/status` (`robot_interfaces/msg/SpeakStatus`).
+It is forwarded as events with `api_id=0` on DDS topic `rt/rpc/audio_rk/response`. Each event contains `status`, `current_text`, and `queue_size`.
+See `examples/sensor/audio_rk.cpp` for the C++ example.
 
 ## SLAM Navigation Interfaces
 
@@ -817,10 +846,12 @@ Its configuration file is `examples/config/tour.json`. The scene ID, waypoint or
 | `scene_id` | Tour scene ID; the bundled configuration uses `2112734270341910528` |
 | `waypoints` | Waypoints visited in array order; `enabled=false` skips a waypoint |
 | `coordinateX` / `coordinateY` / `coordinateA` | Absolute map coordinates X and Y (meters) and yaw (radians), with Z set to 0 |
-| `wav_file` | Absolute WAV path on the robot's audio-player host, played synchronously through `AudioClient::PlayWavFile` |
+| `wav_file` | Absolute path to the WAV file on the selected player host |
+| `audio_backend` | Defaults to `rk` for the RK playback interface. Set to `nx` for the NX WAV file playback interface |
+| `audio_timeout_s` | Total timeout for waiting for playback, defaulting to 120 seconds |
 | `actions` | Action sequence submitted in array order during speech playback; each step can use a different model, and an empty array means audio only |
 | `actions[].model` | The step's `t4_zl*` one-shot action model; the same model may appear in multiple steps |
-| `actions[].delay_s` | Delay before submission, defaulting to 0 seconds and required to be nonnegative; the first step is relative to the start of the audio call, and later steps are relative to the start of the previous action request |
+| `actions[].delay_s` | Nonnegative delay before submission, defaulting to 0 seconds. On RK, the first delay starts when the player reports that playback has started. On NX, it starts when the playback call begins. Later delays start when the preceding action request begins |
 | `action_model` / `action_once` | Compatibility with the old single-model configuration; do not use together with `actions`. A `t4_zl*` model becomes one immediately submitted step; other looping actions follow `action_once` and wait for a return to the walking model |
 | `wait_after_s` | Additional dwell time in seconds after the explanation sequence ends |
 | `navigation_timeout_s` | Timeout for waiting for the final result of the current navigation request, defaulting to 300 seconds |
@@ -834,7 +865,10 @@ The robot's motion control must meet the navigation prerequisites before startin
 Reusing existing localization requires the same scene and a navigation-ready state. Navigation result `0` means accepted, so the program continues waiting for the final result of the same request;
 `1` means success and starts the explanation; `2` means failure, causing the raw backend response to be printed and the tour to end.
 The navigation backend determines arrival, position, heading, and localization error. The example does not perform its own checks or infer arrival from the navigation-ready state.
-WAV playback succeeds only when the RPC returns `0` and the playback result has `success=true`. A `t4_zl*` model is a one-shot action.
+After submitting a playback request on RK, the tour waits for the player to report `PLAYING`, then for `IDLE` with `queue_size=0`.
+NX plays the WAV file synchronously through `AudioClient::PlayWavFile`. Success requires an RPC return code of `0` and a playback result of `success=true`.
+
+A `t4_zl*` model is a one-shot action.
 During speech playback, the program submits actions through `SetModel` in the configured order and at the configured intervals, without waiting for the model name in the state to match.
 It does not send commands to end or pause these actions or switch back to the walking model. When speech ends, no further steps are submitted; the robot completes actions that have already been triggered.
 Action intervals should be at least as long as the preceding action, with enough time for complete playback. For example, submit `t4_zl1` first, then submit `t4_zl2` at least 14.76 seconds later:
@@ -853,7 +887,7 @@ The tour example uses a generic `ChannelSubscriber<Response_>` to listen on `rt/
 matching the current navigation request ID to await the final result forwarded by `zv_api`, without an additional subscription to the native `/slam/status` topic.
 Navigation failure, communication errors, or a timeout end the tour; the program does not automatically resend requests, resume navigation, or wait for manual confirmation.
 On an error or interruption, it attempts to cancel its own navigation and pause its own looping explanation action if it is still playing. For one-shot actions, it stops submitting further steps,
-while actions already triggered complete on their own. A synchronous audio request already sent continues waiting for completion or timeout. The program does not automatically shut down SLAM.
+while actions already triggered complete on their own. An NX synchronous playback request that has already been sent may continue waiting until completion or timeout. The program does not automatically shut down SLAM.
 
 #### Map Management
 
@@ -1173,6 +1207,8 @@ Example: examples/sensor/imu_nav_subscriber.cpp
 
 This example uses the SDK to subscribe to IMU and integrated navigation data (NavAll_) on rt/robot/imu/nav_all, corresponding to /robot/imu/nav_all in robot_external_bridge. The callback reads acceleration, angular velocity, Euler angles, quaternion, GNSS longitude/latitude/altitude, east/north/up velocity, UTC time, fusion/GNSS status, temperature, and pressure.
 
+The subscription uses `best_effort` reliability and `keep_last` history with a depth of `5`.
+
 ```cpp
 #include <chrono>
 #include <iostream>
@@ -1236,8 +1272,8 @@ int main()
     // 3. Create a subscriber for the topic and message type
     ChannelSubscriber<yesense_interface::msg::dds_::NavAll_> subscriber(NAV_ALL_TOPIC);
 
-    // 4. Initialize the channel and register the callback
-    subscriber.InitChannel(Handler, 10, true);
+    // 4. Register the callback with best_effort / keep_last / depth 5
+    subscriber.InitChannel(Handler, 5, false);
 
     // 5. Keep the process running; the subscriber receives messages and invokes Handler on an internal thread
     while (true) {
@@ -1295,6 +1331,11 @@ int main()
     return 0;
 }
 ```
+
+**Ball Detection and Dexterous Hand Examples**
+
+- `examples/sensor/ball_subscriber.cpp` subscribes to the firmware-configured `robot_interfaces/msg/Ball` topic and reads the message header, `x`, `y`, and `confidence`. The publisher defines the meaning of the coordinates.
+- `examples/lowcmd/tool_control.cpp` publishes a single `ToolCmd` for one hand on the firmware-configured topic. It subscribes to `ToolStates` and matches feedback using `trace_id`. Set `ToolControl.name` to `Left` or `Right`. Target positions, pressure or current, and action durations each take six values.
 
 #### Message Types
 

@@ -2,15 +2,14 @@
 
 # Resolve the packaged SDK when this example is run directly.
 import pathlib as _sdk_pathlib
-import sys as _sdk_sys
-_sdk_sys.path.insert(0, str(_sdk_pathlib.Path(__file__).resolve().parents[2] / "libs" / "python"))
 
 import argparse
 import math
-import signal
 import sys
-import threading
 import time
+
+sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[1]))
+from example_runtime import load_sdk, stop_event, wait_for
 
 
 def parse_args(argv=None):
@@ -18,6 +17,12 @@ def parse_args(argv=None):
     parser.add_argument("--use-config", "--use_config", action="store_true",
                         help="use examples_py/config/dds.json")
     parser.add_argument("--actuate", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--absolute", dest="is_absolute", action="store_true",
+                       help="头部/腰部使用绝对控制；头部默认为此模式")
+    modes.add_argument("--relative", dest="is_absolute", action="store_false",
+                       help="头部/腰部使用相对控制，只发布一帧；腰部默认为此模式")
+    parser.set_defaults(is_absolute=None)
     commands = parser.add_mutually_exclusive_group(required=True)
     for name in ("cmd_vel", "head", "waist", "arm", "release"):
         commands.add_argument("--" + name)
@@ -28,6 +33,10 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     args.command = next(name for name in ("cmd_vel", "head", "waist", "arm", "arm_pose", "release")
                         if getattr(args, name) is not None)
+    if args.is_absolute is not None and args.command not in ("head", "waist"):
+        parser.error("--absolute / --relative 仅用于头部或腰部控制")
+    if args.is_absolute is None:
+        args.is_absolute = args.command == "head"
     value = getattr(args, args.command).strip().strip("\"'")
     if args.command == "release":
         if value not in ("all", "head", "waist", "arm", "cmd_vel"):
@@ -102,10 +111,10 @@ def make_commands(zv, args):
             arm_header(zv, msg)
         if command != "release":
             if name == "head":
-                msg.is_absolute_, msg.do_ready_ = 1, 0
+                msg.is_absolute_, msg.do_ready_ = int(args.is_absolute), 0
                 msg.pitch_, msg.yaw_ = args.values
             elif name == "waist":
-                msg.is_absolute_, msg.do_ready_, msg.is_joint_ = 0, 0, 0
+                msg.is_absolute_, msg.do_ready_, msg.is_joint_ = int(args.is_absolute), 0, 0
                 msg.x_, msg.z_, msg.ry_, msg.rz_ = args.values
             else:
                 msg.arm_index_ = {"left": 1, "right": 2, "both": 3}[args.side]
@@ -114,21 +123,23 @@ def make_commands(zv, args):
                     msg.left_joints_ = args.values
                 if args.side in ("right", "both"):
                     msg.right_joints_ = args.values
-        commands.append((typename, f"rt/remote_control/{name}_auto_msg", msg, 20))
+        frames = 1 if command in ("head", "waist") and not args.is_absolute else 20
+        commands.append((typename, f"rt/remote_control/{name}_auto_msg", msg, frames))
     return commands
 
 
 def run(args, stopped):
     continuous = args.command == "cmd_vel" and any(args.values)
     label = "实际下发" if args.actuate else "演练，不下发"
-    print(f"[{args.command}] {getattr(args, args.command)} ({label})", flush=True)
+    mode = ("绝对 " if args.is_absolute else "相对 ") if args.command in ("head", "waist") else ""
+    print(f"[{args.command}] {mode}{getattr(args, args.command)} ({label})", flush=True)
     if not args.actuate:
         print("演练模式：仅打印指令，不实际下发。", flush=True)
         while continuous and not stopped.wait(1):
             print("[cmd_vel] 运行中（演练）", flush=True)
         return 0
 
-    import zv_robot_sdk_python as zv
+    zv = load_sdk(prefer_bundled=True)
 
     if getattr(args, "use_config", False):
         config = _sdk_pathlib.Path(__file__).resolve().parents[1] / "config/dds.json"
@@ -155,6 +166,12 @@ def run(args, stopped):
                     publisher.Write(twist(zv, (0, 0, 0)))
                     print("[cmd_vel] 停止，已下发零速", flush=True)
             else:
+                if frames == 1 and args.command in ("head", "waist"):
+                    if not wait_for(publisher.GetMatchedSubscriberCount, 1.0, stopped, poll_interval=0.05):
+                        if stopped.is_set():
+                            return 0
+                        print(f"{topic}: 未匹配到 DDS 订阅者", file=sys.stderr)
+                        return 1
                 for _ in range(frames):
                     publisher.Write(message)
                     if stopped.wait(0.05):
@@ -167,9 +184,7 @@ def run(args, stopped):
 
 def main():
     args = parse_args()
-    stopped = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stopped.set())
+    stopped = stop_event()
     try:
         return run(args, stopped)
     except (ImportError, AttributeError, RuntimeError) as exc:

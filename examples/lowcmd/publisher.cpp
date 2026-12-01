@@ -1,6 +1,4 @@
-#include <algorithm>
 #include <chrono>
-#include <csignal>
 #include <iostream>
 #include <thread>
 #include <zv/idl/ros2/Twist_.hpp>
@@ -8,18 +6,7 @@
 #include <zv/robot/channel/channel_publisher.hpp>
 
 #include "../dds_options.hpp"
-
-namespace
-{
-volatile std::sig_atomic_t running = 1;
-void Stop(int) { running = 0; }
-
-void Wait(int period_ms)
-{
-    for (int elapsed = 0; running && elapsed < period_ms; elapsed += 10)
-        std::this_thread::sleep_for(std::chrono::milliseconds(std::min(10, period_ms - elapsed)));
-}
-}  // namespace
+#include "../example_runtime.hpp"
 
 int main(int argc, const char * const argv[])
 {
@@ -61,30 +48,29 @@ int main(int argc, const char * const argv[])
         velocity.angular_().y_(std::stod(value("angular_y", "0")));
         velocity.angular_().z_(std::stod(value("angular_z", "0")));
         example::InitDds(options.network_interface, options.use_config);
-        std::signal(SIGINT, Stop);
-        std::signal(SIGTERM, Stop);
+        example::InstallStopHandler();
         if (topic == "head") {
             zv::robot::ChannelPublisher<robot_interfaces::msg::dds_::HeadControl_> publisher(
                 "rt/robot/external/head_control");
             publisher.InitChannel();
-            Wait(500);
-            for (int sent = 0; running && (count == 0 || sent < count); ++sent) {
+            example::SleepFor(std::chrono::milliseconds(500));
+            for (int sent = 0; !example::StopRequested() && (count == 0 || sent < count); ++sent) {
                 publisher.Write(head);
                 std::cout << "Published rt/robot/external/head_control count=" << sent + 1 << std::endl;
-                if (count == 0 || sent + 1 < count) Wait(period);
+                if (count == 0 || sent + 1 < count) example::SleepFor(std::chrono::milliseconds(period));
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             publisher.CloseChannel();
         } else {
             zv::robot::ChannelPublisher<geometry_msgs::msg::dds_::Twist_> publisher("rt/cmd_vel");
             publisher.InitChannel();
-            Wait(500);
-            for (int sent = 0; running && (count == 0 || sent < count); ++sent) {
+            example::SleepFor(std::chrono::milliseconds(500));
+            for (int sent = 0; !example::StopRequested() && (count == 0 || sent < count); ++sent) {
                 publisher.Write(velocity);
                 std::cout << "Published rt/cmd_vel count=" << sent + 1 << std::endl;
-                if (count == 0 || sent + 1 < count) Wait(period);
+                if (count == 0 || sent + 1 < count) example::SleepFor(std::chrono::milliseconds(period));
             }
-            if (count == 0 || !running) {
+            if (count == 0 || example::StopRequested()) {
                 publisher.Write(geometry_msgs::msg::dds_::Twist_{});
                 std::cout << "Stopped; sent zero velocity on rt/cmd_vel" << std::endl;
             }

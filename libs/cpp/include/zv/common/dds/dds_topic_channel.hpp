@@ -32,10 +32,12 @@ public:
     void SetReader(const DdsSubscriberPtr & subscriber, const DdsReaderQos & qos, const DdsReaderCallback & cb,
                    int32_t queue_len)
     {
-        reader_ = std::make_shared<DdsReader<MSG>>(getRef(subscriber), getRef(topic_), qos);
         listener_ = std::make_shared<DdsReaderListener<MSG>>();
         listener_->SetCallback(cb);
-        reader_->listener(listener_.get(), listener_->GetStatusMask());
+        // Install the listener during creation: attaching it to an enabled reader
+        // can synchronously deliver cached samples while CycloneDDS holds its lock.
+        reader_ = std::make_shared<DdsReader<MSG>>(getRef(subscriber), getRef(topic_), qos,
+                                                  listener_.get(), listener_->GetStatusMask());
     }
 
     DdsWriterPtr<MSG> GetWriter() const { return writer_; }
@@ -90,9 +92,10 @@ public:
 
 private:
     DdsWriterPtr<MSG> writer_;
-    DdsReaderPtr<MSG> reader_;
     DdsTopicPtr<MSG> topic_;
+    // The reader holds a raw listener pointer and must close before the listener is destroyed.
     DdsReaderListenerPtr<MSG> listener_;
+    DdsReaderPtr<MSG> reader_;
 };
 
 template <typename MSG>

@@ -7,6 +7,8 @@ _sdk_sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[2] / "lib
 DDS_CONFIG_PATH = _sdk_pathlib.Path(__file__).resolve().parents[1] / "config/dds.json"
 
 import math
+import os
+import select
 import json
 import signal
 import struct
@@ -31,16 +33,18 @@ HELP_TEXT = """Usage: loco [--network_interface=<iface>] [--use_config] <command
 
 查询命令:
   --robot_state                    查询机器人当前运动状态、模型
-  --supported_models               查询 zv_apid 当前支持的动作模型
+  --controlled_models              通过 sport RPC 7002 查询受控模型清单
+  --supported_models               受控模型查询的兼容选项
   --head_pose                      查询头部位置（米）与姿态四元数
   --version                        查询机器人版本号、发布日期
 
 控制命令:
   --state=<state>                  设置运动状态
   --move=<vx vy vyaw>              连续移动 (速度m/s)
+  --move_stream                    从标准输入读取带截止时间的连续移动目标
   --model=<model>                  切换动作模型（由 zv_apid 校验）
   --reset_fault                    单次提交故障复位意图（实际结果查看机器人状态）
-  --config=<command action>        单次切换配置：getup 姿态、nav manual/auto/follow、speed std/high、mode rl/mix/spec/mocap/app
+  --config=<command action>        单次切换配置：getup 姿态、nav manual/auto/follow、speed std/high、mode rl/spec/mocap/app
   --head=<yaw pitch>               单次下发头部角度（度，-180..180）
   --relative                       与 --head 配合使用，表示相对角度；默认绝对角度
 
@@ -51,13 +55,13 @@ HELP_TEXT = """Usage: loco [--network_interface=<iface>] [--use_config] <command
 
 示例:
   loco --robot_state
-  loco --supported_models
+  loco --controlled_models
   loco --state="ready"
   loco --reset_fault
   loco --config="getup stand"
   loco --config="nav auto"
   loco --config="speed high"
-  loco --config="mode mix"
+  loco --config="mode rl"
   loco --head="30 15"
   loco --head="10 5" --relative
   loco --head_pose
@@ -118,21 +122,14 @@ def parse_arguments(argv, options, error):
                 return False
             options["relative"] = True
             continue
-        if key in ("robot_state", "head_pose", "version"):
+        if key in ("robot_state", "head_pose", "version", "controlled_models", "supported_models"):
             if value:
                 error.append(f"--{key} 不接受参数")
                 return False
             if not set_command(options, key, "", error):
                 return False
             continue
-        if key == "supported_models":
-            if value:
-                error.append("--supported_models 不接受参数")
-                return False
-            if not set_command(options, "supported_models", "", error):
-                return False
-            continue
-        if key in ("finish_loop", "stop", "resume", "reset_fault"):
+        if key in ("finish_loop", "stop", "resume", "reset_fault", "move_stream"):
             if value:
                 error.append(f"--{key} 不接受参数")
                 return False
@@ -198,6 +195,67 @@ def run_move(client, vx, vy, vyaw):
         return report_failure(client, "Stop", stop_result)
     print("运动已停止。")
     return 0
+
+
+def run_move_stream(client):
+    signal.signal(signal.SIGINT, handle_signal)
+    signal.signal(signal.SIGTERM, handle_signal)
+    client.SetTimeout(0.15)
+    poller = select.poll()
+    fd = sys.stdin.fileno()
+    poller.register(fd, select.POLLIN)
+    next_publish = time.monotonic()
+    deadline = next_publish + 0.350
+    pending = b""
+    target = None
+    sent_motion = False
+    failed = False
+    while keep_running:
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        wake = min(deadline, next_publish) if target is not None else deadline
+        events = poller.poll(max(0, math.ceil((wake - now) * 1000)))
+        if events:
+            if events[0][1] & (select.POLLHUP | select.POLLERR | select.POLLNVAL):
+                break
+            chunk = os.read(fd, 1024)
+            if not chunk:
+                break
+            pending += chunk
+            try:
+                while b"\n" in pending:
+                    line, pending = pending.split(b"\n", 1)
+                    expires, values = line.split(maxsplit=1)
+                    deadline = int(expires) / 1000
+                    target = parse_move(values.decode("ascii"))
+                    if target is None or deadline > time.monotonic() + 0.350:
+                        raise ValueError()
+                if len(pending) > 128:
+                    raise ValueError()
+            except (ValueError, OverflowError):
+                print("invalid move stream input", file=sys.stderr)
+                failed = True
+                break
+        current = time.monotonic()
+        if not keep_running or current >= deadline:
+            break
+        if target is not None and current >= next_publish:
+            nonzero = any(target)
+            if nonzero or sent_motion:
+                sent_motion = True
+                code = client.Move(*target)
+                if code != 0:
+                    report_failure(client, "Move", code)
+                    failed = True
+                    break
+                sent_motion = nonzero
+            next_publish = current + MOVE_PUBLISH_PERIOD
+    if sent_motion:
+        code = client.Move(0.0, 0.0, 0.0)
+        if code != 0:
+            return report_failure(client, "Stop", code)
+    return int(failed)
 
 
 def main(argv):
@@ -311,12 +369,12 @@ def main(argv):
         print(f"active model: {state.activeModel}")
         return 0
 
-    if options["command"] == "supported_models":
+    if options["command"] in ("controlled_models", "supported_models"):
         models = []
-        result = client.GetSupportedModels(models)
+        result = client.GetControlledModels(models)
         if result != 0:
-            return report_failure(client, "GetSupportedModels", result)
-        print({"supported_models": models})
+            return report_failure(client, "GetControlledModels", result)
+        print({options["command"]: models})
         return 0
 
     if options["command"] == "state":
@@ -340,6 +398,8 @@ def main(argv):
         print("finish loop command accepted")
         return 0
 
+    if options["command"] == "move_stream":
+        return run_move_stream(client)
     return run_move(client, vx, vy, vyaw)
 
 

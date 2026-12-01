@@ -184,7 +184,8 @@ public:
         }
     }
 
-    int32_t GetSupportedModels(std::vector<std::string> & models)
+    // 查询 sport RPC 7002 配置的受控模型。全部模型清单通过 RlModelList 订阅获取。
+    int32_t GetControlledModels(std::vector<std::string> & models)
     {
         std::string data;
         const int32_t result = Call(ROBOT_API_ID_LOCO_SUPPORTED_MODELS, "", data);
@@ -203,6 +204,8 @@ public:
             return RPC_ERR_CLIENT_API_DATA;
         }
     }
+
+    int32_t GetSupportedModels(std::vector<std::string> & models) { return GetControlledModels(models); }
 
     int32_t SetModel(const std::string & model)
     {

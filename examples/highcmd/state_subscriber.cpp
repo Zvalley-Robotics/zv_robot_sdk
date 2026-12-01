@@ -1,12 +1,12 @@
 #include <unistd.h>
 
-#include <csignal>
 #include <iostream>
 #include <string_view>
 #include <zv/robot/channel/channel_subscriber.hpp>
 #include <zv/third_party/nlohmann_json/json.hpp>
 
 #include "../dds_options.hpp"
+#include "../example_runtime.hpp"
 #include "RobotState_.hpp"
 
 static const std::string STATE_TOPIC = "rt/robot/state";
@@ -16,10 +16,6 @@ static constexpr bool STATE_RELIABLE = false;
 
 using namespace zv::robot;
 using namespace zv::common;
-
-static volatile std::sig_atomic_t STOPPED = 0;
-
-void stopSubscriber(int) { STOPPED = 1; }
 
 // 1. 消息回调函数，当有 RobotState_ 消息到达指定话题时，SDK 自动调用该函数
 void Handler(const void * msg, bool json_output)
@@ -70,8 +66,7 @@ int main(int argc, char ** argv)
             return 1;
         }
     }
-    std::signal(SIGINT, stopSubscriber);
-    std::signal(SIGTERM, stopSubscriber);
+    example::InstallStopHandler();
 
     try {
         // 3. 初始化 Channel 工厂
@@ -85,7 +80,7 @@ int main(int argc, char ** argv)
                                STATE_RELIABLE);
 
         // 6. 保持进程运行，Subscriber 在内部线程接收消息并调用 Handler
-        while (!STOPPED) {
+        while (!example::StopRequested()) {
             sleep(1);
         }
         subscriber.CloseChannel();

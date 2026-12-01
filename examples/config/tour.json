@@ -3,6 +3,7 @@
     "navigation_model": "t4_walk",
     "initialize_localization": true,
     "rpc_timeout_s": 10,
+    "audio_backend": "rk",
     "audio_timeout_s": 120,
     "localization_timeout_s": 120,
     "navigation_timeout_s": 300,

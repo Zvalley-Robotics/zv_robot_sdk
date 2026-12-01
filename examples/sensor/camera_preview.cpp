@@ -1,6 +1,5 @@
 #include <chrono>
 #include <cmath>
-#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -11,12 +10,7 @@
 #include <zv/robot/media/camera_subscriber.hpp>
 
 #include "../dds_options.hpp"
-
-namespace
-{
-volatile std::sig_atomic_t running = 1;
-void stop(int) { running = 0; }
-}  // namespace
+#include "../example_runtime.hpp"
 
 int main(int argc, char ** argv)
 {
@@ -75,12 +69,11 @@ int main(int argc, char ** argv)
             subscriber.Init(0, interface, topics);
         }
         if (!output_dir.empty()) std::filesystem::create_directories(output_dir);
-        std::signal(SIGINT, stop);
-        std::signal(SIGTERM, stop);
+        example::InstallStopHandler();
         std::map<std::string, uint64_t> counts;
         const auto started = std::chrono::steady_clock::now();
         auto logged = started - std::chrono::seconds(1);
-        while (running) {
+        while (!example::StopRequested()) {
             const auto now = std::chrono::steady_clock::now();
             if (duration > 0 && std::chrono::duration<double>(now - started).count() >= duration) break;
             for (const auto & [name, topic] : topics) {

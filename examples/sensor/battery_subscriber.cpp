@@ -1,6 +1,5 @@
 #include <unistd.h>
 
-#include <csignal>
 #include <chrono>
 #include <iostream>
 #include <mutex>
@@ -10,13 +9,11 @@
 #include <zv/third_party/nlohmann_json/json.hpp>
 
 #include "../dds_options.hpp"
+#include "../example_runtime.hpp"
 
 using zv::robot::ChannelSubscriber;
 using BatteryInfo = robot_interfaces::msg::dds_::BatteryInfo_;
-static constexpr const char * BATTERY_TOPIC = "rt/robot/battery/battery_info";
-static volatile std::sig_atomic_t STOPPED = 0;
-static void stopSubscriber(int) { STOPPED = 1; }
-
+static constexpr const char * BATTERY_TOPIC = "rt/robot/battery/info";
 static nlohmann::json batteryJson(const BatteryInfo & battery)
 {
     // JSON 保留 SDK 消息的全部原始字段；单位换算只用于展示。
@@ -79,8 +76,7 @@ int main(int argc, char ** argv)
             return 1;
         }
     }
-    std::signal(SIGINT, stopSubscriber);
-    std::signal(SIGTERM, stopSubscriber);
+    example::InstallStopHandler();
     try {
         example::InitDds(network_interface, use_config);
         std::mutex output_mutex;
@@ -95,7 +91,7 @@ int main(int argc, char ** argv)
             last_output = now;
             handler(message, json_output);
         }, 5, false);
-        while (!STOPPED) sleep(1);
+        while (!example::StopRequested()) sleep(1);
         subscriber.CloseChannel();
     } catch (const std::exception & error) {
         std::cerr << "Battery subscriber failed: " << error.what() << std::endl;

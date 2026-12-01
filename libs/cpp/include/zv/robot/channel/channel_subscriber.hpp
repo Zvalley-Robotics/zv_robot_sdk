@@ -12,18 +12,24 @@ class ChannelSubscriber
 public:
     explicit ChannelSubscriber(const std::string & channel_name) : channel_name_(channel_name), queue_len_(0) {}
 
-    // reliable 与 queue_len 对应 DDS 的可靠性策略与 KeepLast 深度，需与发布端 QoS 匹配。
+    // transient_local 请求发布端保留的样本，需与发布端提供的 DDS QoS 匹配。
     explicit ChannelSubscriber(const std::string & channel_name, const std::function<void(const void *)> & handler,
-                               int64_t queue_len = 0, bool reliable = true)
-    : channel_name_(channel_name), queue_len_(queue_len), reliable_(reliable), handler_(handler)
+                               int64_t queue_len = 0, bool reliable = true, bool transient_local = false)
+    : channel_name_(channel_name),
+      queue_len_(queue_len),
+      reliable_(reliable),
+      transient_local_(transient_local),
+      handler_(handler)
     {
     }
 
-    void InitChannel(const std::function<void(const void *)> & handler, int64_t queue_len = 0, bool reliable = true)
+    void InitChannel(const std::function<void(const void *)> & handler, int64_t queue_len = 0, bool reliable = true,
+                     bool transient_local = false)
     {
         handler_ = handler;
         queue_len_ = queue_len;
         reliable_ = reliable;
+        transient_local_ = transient_local;
 
         InitChannel();
     }
@@ -31,8 +37,8 @@ public:
     void InitChannel()
     {
         if (handler_) {
-            channel_ptr_ =
-                ChannelFactory::Instance()->CreateRecvChannel<MSG>(channel_name_, handler_, queue_len_, reliable_);
+            channel_ptr_ = ChannelFactory::Instance()->CreateRecvChannel<MSG>(channel_name_, handler_, queue_len_,
+                                                                              reliable_, transient_local_);
         } else {
             std::cerr << "ChannelSubscriber::InitChannel: handler is invalid" << std::endl;
         }
@@ -64,6 +70,7 @@ private:
     std::string channel_name_;
     int64_t queue_len_;
     bool reliable_ = true;
+    bool transient_local_ = false;
     std::function<void(const void *)> handler_;
     ChannelPtr<MSG> channel_ptr_;
 };

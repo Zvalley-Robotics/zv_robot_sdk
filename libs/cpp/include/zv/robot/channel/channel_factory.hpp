@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mutex>
+#include <stdexcept>
 #include <zv/common/dds/dds_factory_model.hpp>
 #include <zv/third_party/nlohmann_json/json.hpp>
 
@@ -28,6 +29,9 @@ public:
     template <typename MSG>
     ChannelPtr<MSG> CreateSendChannel(const std::string & name)
     {
+        if (!initialized_) {
+            throw std::logic_error("Initialize ChannelFactory before creating a DDS channel");
+        }
         ChannelPtr<MSG> channel_ptr = dds_factory_ptr_->CreateTopicChannel<MSG>(name);
         dds_factory_ptr_->SetWriter(channel_ptr);
         return channel_ptr;
@@ -35,10 +39,13 @@ public:
 
     template <typename MSG>
     ChannelPtr<MSG> CreateRecvChannel(const std::string & name, std::function<void(const void *)> callback,
-                                      int32_t queue_len = 0, bool reliable = true)
+                                      int32_t queue_len = 0, bool reliable = true, bool transient_local = false)
     {
+        if (!initialized_) {
+            throw std::logic_error("Initialize ChannelFactory before creating a DDS channel");
+        }
         ChannelPtr<MSG> channel_ptr = dds_factory_ptr_->CreateTopicChannel<MSG>(name);
-        dds_factory_ptr_->SetReader(channel_ptr, callback, queue_len, reliable);
+        dds_factory_ptr_->SetReader(channel_ptr, callback, queue_len, reliable, transient_local);
         return channel_ptr;
     }
 

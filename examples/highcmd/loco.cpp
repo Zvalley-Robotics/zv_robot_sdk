@@ -1,8 +1,11 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstdint>
 #include <iostream>
+#include <poll.h>
+#include <unistd.h>
 #include <set>
 #include <sstream>
 #include <string>
@@ -41,16 +44,18 @@ void printHelp()
 
 查询命令:
   --robot_state                    查询机器人当前运动状态、模型
-  --supported_models               查询 zv_apid 当前支持的动作模型
+  --controlled_models              通过 sport RPC 7002 查询受控模型清单
+  --supported_models               受控模型查询的兼容选项
   --head_pose                      查询头部位置（米）与姿态四元数
   --version                        查询机器人版本号、发布日期
 
 控制命令:
   --state=<state>                  设置运动状态
   --move=<vx vy vyaw>              连续移动 (速度m/s)
+  --move_stream                    从标准输入读取带截止时间的连续移动目标
   --model=<model>                  切换动作模型（由 zv_apid 校验）
   --reset_fault                    单次提交故障复位意图（实际结果查看机器人状态）
-  --config=<command action>        单次切换配置：getup 姿态、nav manual/auto/follow、speed std/high、mode rl/mix/spec/mocap/app
+  --config=<command action>        单次切换配置：getup 姿态、nav manual/auto/follow、speed std/high、mode rl/spec/mocap/app
   --head=<yaw pitch>               单次下发头部角度（度，-180..180）
   --relative                       与 --head 配合使用，表示相对角度；默认绝对角度
 
@@ -61,13 +66,13 @@ void printHelp()
 
 示例:
   loco --robot_state
-  loco --supported_models
+  loco --controlled_models
   loco --state="ready"
   loco --reset_fault
   loco --config="getup stand"
   loco --config="nav auto"
   loco --config="speed high"
-  loco --config="mode mix"
+  loco --config="mode rl"
   loco --head="30 15"
   loco --head="10 5" --relative
   loco --head_pose
@@ -139,7 +144,8 @@ bool parseArguments(int argc, const char * const argv[], Options & options, std:
             options.relative = true;
             continue;
         }
-        if (key == "robot_state" || key == "head_pose" || key == "version") {
+        if (key == "robot_state" || key == "head_pose" || key == "version" || key == "controlled_models" ||
+            key == "supported_models") {
             if (!value.empty()) {
                 error = "--" + key + " 不接受参数";
                 return false;
@@ -149,17 +155,8 @@ bool parseArguments(int argc, const char * const argv[], Options & options, std:
             }
             continue;
         }
-        if (key == "supported_models") {
-            if (!value.empty()) {
-                error = "--supported_models 不接受参数";
-                return false;
-            }
-            if (!setCommand(options, "supported_models", "", error)) {
-                return false;
-            }
-            continue;
-        }
-        if (key == "finish_loop" || key == "stop" || key == "resume" || key == "reset_fault") {
+        if (key == "finish_loop" || key == "stop" || key == "resume" || key == "reset_fault" ||
+            key == "move_stream") {
             if (!value.empty()) {
                 error = "--" + key + " 不接受参数";
                 return false;
@@ -239,6 +236,87 @@ int runMove(zv::robot::LocoClient & client, float vx, float vy, float vyaw)
     }
     std::cout << "运动已停止。" << std::endl;
     return 0;
+}
+
+int runMoveStream(zv::robot::LocoClient & client)
+{
+    using Clock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+    std::signal(SIGINT, handleSignal);
+    std::signal(SIGTERM, handleSignal);
+    client.SetTimeout(0.15F);
+
+    pollfd input{STDIN_FILENO, POLLIN, 0};
+    auto next_publish = Clock::now();
+    auto deadline = next_publish + 350ms;
+    float vx = 0.0F, vy = 0.0F, vyaw = 0.0F;
+    bool received = false;
+    bool sent_motion = false;
+    bool failed = false;
+    std::string pending;
+
+    while (keepRunning) {
+        const auto now = Clock::now();
+        if (now >= deadline) break;
+        const auto wake = received ? std::min(deadline, next_publish) : deadline;
+        const auto wait_ms = std::max<int64_t>(0, std::chrono::ceil<std::chrono::milliseconds>(wake - now).count());
+        const int ready = poll(&input, 1, static_cast<int>(wait_ms));
+        if (ready < 0 || (input.revents & (POLLHUP | POLLERR | POLLNVAL))) break;
+        if (input.revents & POLLIN) {
+            char data[1024];
+            const auto size = read(STDIN_FILENO, data, sizeof(data));
+            if (size <= 0) break;
+            pending.append(data, static_cast<size_t>(size));
+            size_t line_end;
+            while ((line_end = pending.find('\n')) != std::string::npos) {
+                std::istringstream line(pending.substr(0, line_end));
+                pending.erase(0, line_end + 1);
+                int64_t expires_ms;
+                std::string target;
+                if (!(line >> expires_ms) || !std::getline(line, target) ||
+                    !parseMove(target, vx, vy, vyaw)) {
+                    failed = true;
+                    break;
+                }
+                deadline = Clock::time_point(std::chrono::milliseconds(expires_ms));
+                if (deadline > Clock::now() + 350ms) {
+                    failed = true;
+                    break;
+                }
+                received = true;
+            }
+            if (failed || pending.size() > 128) {
+                failed = true;
+                std::cerr << "invalid move stream input" << std::endl;
+                break;
+            }
+        }
+        const auto current = Clock::now();
+        if (!keepRunning || current >= deadline) break;
+        if (received && current >= next_publish) {
+            const bool nonzero = vx != 0.0F || vy != 0.0F || vyaw != 0.0F;
+            if (nonzero || sent_motion) {
+                sent_motion = true;
+                const auto code = client.Move(vx, vy, vyaw);
+                if (code != 0) {
+                    printFailure("Move", code, client);
+                    failed = true;
+                    break;
+                }
+                sent_motion = nonzero;
+            }
+            next_publish = current + MOVE_PUBLISH_PERIOD;
+        }
+    }
+
+    if (sent_motion) {
+        const auto code = client.Move(0.0F, 0.0F, 0.0F);
+        if (code != 0) {
+            printFailure("Stop", code, client);
+            return 1;
+        }
+    }
+    return failed ? 1 : 0;
 }
 
 }  // namespace
@@ -392,18 +470,14 @@ int main(int argc, const char * argv[])
         return 0;
     }
 
-    if (options.command == "supported_models") {
+    if (options.command == "controlled_models" || options.command == "supported_models") {
         std::vector<std::string> models;
-        const int32_t result = client.GetSupportedModels(models);
+        const int32_t result = client.GetControlledModels(models);
         if (result != 0) {
-            printFailure("GetSupportedModels", result, client);
+            printFailure("GetControlledModels", result, client);
             return 1;
         }
-        std::cout << nlohmann::json({
-                                        {"supported_models", models}
-        })
-                         .dump()
-                  << std::endl;
+        std::cout << nlohmann::json{{options.command, models}}.dump() << std::endl;
         return 0;
     }
 
@@ -437,5 +511,6 @@ int main(int argc, const char * argv[])
         return 0;
     }
 
+    if (options.command == "move_stream") return runMoveStream(client);
     return runMove(client, vx, vy, vyaw);
 }

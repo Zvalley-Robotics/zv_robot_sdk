@@ -1,7 +1,8 @@
 # 配置化导览示例
 
-`tour.cpp` 使用现有 `SlamClient`、`AudioClient`、`LocoClient`，依次完成：加载指定场景并定位、
+`tour.cpp` 使用现有 SLAM、音频和运控 SDK 接口，依次完成：加载指定场景并定位、
 导航到点位、播放 WAV 讲解，并在语音期间按配置触发一次性动作，再前往下一点。无需新增机器人端 RPC 接口。
+[Python 示例](../../examples_py/tour/tour.py)通过 SDK Python 绑定调用同一导览流程，两端共用配置和日志。
 
 配置文件为 [../config/tour.json](../config/tour.json)。默认场景 ID 为用户指定的
 `2112734270341910528`。附件原场景 ID 为 `2110300321325387776`，本示例只提取其坐标；
@@ -33,10 +34,10 @@
 | `coordinateX` / `coordinateY` | 地图坐标，米；导航使用绝对坐标，Z 为 0 |
 | `coordinateA` | Yaw，弧度，直接使用附件数值 |
 | `enabled` | `false` 时跳过该点 |
-| `wav_file` | **机器人音频播放器主机上的绝对路径**；通过 `AudioClient::PlayWavFile` 播放，不从 SDK 主机上传 |
+| `wav_file` | **机器人音频播放器主机上的绝对路径**。RK 和 NX 都使用该路径 |
 | `actions` | 语音期间按数组顺序下发的动作编排，空数组表示只播放语音；每项可指定不同模型 |
 | `actions[].model` | 本步骤的 `t4_zl*` 一次性动作模型；同一模型可在多个步骤中出现 |
-| `actions[].delay_s` | 下发该步骤前的等待间隔，秒，默认 0，不能为负；首项相对语音调用开始，后续项相对上一动作请求开始 |
+| `actions[].delay_s` | 下发该步骤前的等待间隔，秒，默认 0，不能为负。RK 首项从播放器报告开始播放计时，NX 首项从语音调用开始计时，后续项从上一动作请求开始计时 |
 | `action_model` / `action_once` | 兼容旧单模型配置，不与 `actions` 同时使用。`t4_zl*` 转为一个立即下发的编排步骤；其他循环动作按 `action_once` 播放一轮或在语音结束后退出循环，并等待回到行走模型 |
 | `wait_after_s` | 讲解流程结束后的额外停留秒数，默认 0 |
 
@@ -64,7 +65,8 @@
 | `navigation_model` | `t4_walk` | 导航所需行走模型；随附配置使用 `z01_pa_walk`，以实际配置为准 |
 | `initialize_localization` | `true` | 仅在 SLAM 为 `IDLE` 时调用 `InitPose(scene_id, true, ...)` 自动定位；`false` 要求事先定位 |
 | `rpc_timeout_s` | 10 | SLAM / 运控单次调用超时，秒 |
-| `audio_timeout_s` | 120 | WAV 同步播放调用超时，秒；应大于最长音频时长，也需与机器人端音频桥接超时匹配 |
+| `audio_backend` | `rk` | `rk` 调用 `audio_rk` 的 6101 播放机器人端的文件，`nx` 调用 `audio` 的 6003 |
+| `audio_timeout_s` | 120 | 从提交到播放结束的超时，秒。NX 应与机器人端桥接超时匹配。RK 的提交 RPC 另受 `rpc_timeout_s` 限制 |
 | `localization_timeout_s` | 120 | 等待定位就绪超时，秒 |
 | `navigation_timeout_s` | 300 | 等待本次导航最终结果的超时，秒 |
 | `action_timeout_s` | 60 | 等待导航行走模型、其他循环动作模型切换或结束的超时，秒；不用于等待 `t4_zl*` 动作名称 |
@@ -95,8 +97,10 @@
 上例点位1语音约 34.8 秒，`t4_zl1` 时长 12.16 秒；剩余时间不足以完整播放原第二个 `t4_zl2`（23.76 秒），
 因此只保留一个动作。语音结束即停止下发未启动的后续步骤。
 其他循环动作沿用 `action_once`，确认模型名称匹配后播放语音，并等待动作回到 `navigation_model`。
-WAV 调用同步等待播放器完成，成功要求 RPC 返回 0 且 `result.success` 为 `true`。
-语音播放超时、动作请求失败或用户中断时停止后续下发与后续点位；已发出的同步音频请求仍等待完成或超时。
+NX 等待 WAV 播放 RPC 返回结果。RK 的 6101 只确认请求已提交，导览会监听 `rt/rpc/audio_rk/response`
+上的播放状态事件，看到开始播放后，继续等播放器空闲且队列为空，再前往下一点。
+RK 状态描述整个播放器，导览期间应独占播放器。没有收到所需状态时，超时退出。
+语音播放超时、动作请求失败或用户中断时停止后续下发与后续点位。
 
 ## 编译和运行
 
@@ -119,6 +123,16 @@ cmake --build build --target tour -j 3
 构建目录不在项目下时请显式指定 `--config`。DDS 文件模式沿用
 `examples/config/dds.json`；网卡模式默认自动选择，域 ID 由 `ZV_DDS_DOMAIN_ID` 设置，
 未设置时为 0。修改 DDS 配置后需重新启动程序。
+
+Python 示例使用带有导览绑定的 SDK 扩展，接受相同的命令行选项和退出码。默认读取同一份
+`examples/config/tour.json`，`--use_config` 也读取与 C++ 相同的 `examples/config/dds.json`。
+源码构建时可通过 `PYTHONPATH` 指向新构建的 SDK 扩展所在目录。
+
+```bash
+# 在 SDK 发布包的根目录运行
+python3 examples_py/tour/tour.py --check=true
+python3 examples_py/tour/tour.py --use_config
+```
 
 ## 运行日志
 
@@ -149,5 +163,5 @@ set -o pipefail
 Ctrl+C / SIGTERM 或错误退出时，程序尝试取消自身发起的导航；自身循环讲解动作仍在播放时尝试暂停。
 `t4_zl*` 一次性动作停止后续下发，已触发的动作自行完成。
 取消和暂停的返回只说明请求响应，实际停止情况需查看机器人状态。程序不关闭 SLAM、不自动恢复运动。
-同步 RPC 执行期间信号不能取消已送达的 WAV；会在调用返回或超时后停止后续流程。
+中断导览时，已送达的音频请求仍由播放器处理。NX 会等同步调用返回，RK 会停止等待播放状态。
 音频超时不会自动重试，防止重复播放。

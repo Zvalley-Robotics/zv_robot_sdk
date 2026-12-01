@@ -1,14 +1,16 @@
-"""订阅 /robot/battery/battery_info（DDS: rt/robot/battery/battery_info）。"""
+"""订阅 /robot/battery/info（DDS: rt/robot/battery/info）。"""
 
 import argparse
 import json
 import pathlib
-import signal
 import sys
 import threading
 import time
 
-BATTERY_TOPIC = "rt/robot/battery/battery_info"
+sys.path.append(str(pathlib.Path(__file__).resolve().parents[1]))
+from example_runtime import load_sdk, stop_event
+
+BATTERY_TOPIC = "rt/robot/battery/info"
 BATTERY_FIELDS = (
     "total_volt", "current", "soc", "life", "power", "energy", "mos_temp", "board_temp",
     "heat_temp", "heat_current", "max_volt", "max_volt_no", "min_volt", "min_volt_no", "diff_volt",
@@ -38,13 +40,9 @@ def battery_dict(message):
 
 def main(argv=None):
     args = parse_args(argv)
-    # 显式 PYTHONPATH 优先，其次是制品内 SDK；帮助信息不加载 DDS。
-    sys.path.append(str(pathlib.Path(__file__).resolve().parents[2] / "libs/python"))
-    import zv_robot_sdk_python as zv
+    zv = load_sdk()
 
-    stopped = threading.Event()
-    for sig in (signal.SIGINT,signal.SIGTERM):
-        signal.signal(sig, lambda *_: stopped.set())
+    stopped = stop_event()
 
     output_lock = threading.Lock()
     last_output = None

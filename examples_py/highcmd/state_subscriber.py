@@ -3,9 +3,10 @@
 import argparse
 import json
 import pathlib
-import signal
 import sys
-import threading
+
+sys.path.append(str(pathlib.Path(__file__).resolve().parents[1]))
+from example_runtime import load_sdk, stop_event
 
 DDS_CONFIG_PATH = pathlib.Path(__file__).resolve().parents[1] / "config/dds.json"
 
@@ -28,13 +29,9 @@ def state_dict(state):
 
 def main():
     args = parse_args()
-    # 显式 PYTHONPATH 的 SDK 优先，其次使用包内 SDK。
-    sys.path.append(str(pathlib.Path(__file__).resolve().parents[2] / "libs" / "python"))
-    import zv_robot_sdk_python as zv
+    zv = load_sdk()
 
-    stopped = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stopped.set())
+    stopped = stop_event()
 
     def handler(state):
         data = state_dict(state)

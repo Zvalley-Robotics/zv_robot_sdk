@@ -54,7 +54,7 @@ make
 
 Zvalley Robot SDK的软件接口同时提供 **高层服务** 与 **底层服务** 两种能力，并分别采用不同的通信模式以满足不同的实时性需求。高层服务用于控制机器人的整体行为，如模式切换、全向移动、复合动作或头部控制等，这类指令以 RPC 的请求/响应方式调用，更适合一次性或低频的功能指令。底层服务则面向实时数据与底层控制，包括电机、IMU 等高频传感器数据的获取及电机的直接驱动控制，这部分接口基于 DDS 的订阅/发布模式，实现持续、高速的数据交互。
 
-高层与底层运控接口适配版本：`v1.2.21`。
+高层与底层运控接口适配版本：`v1.2.26`。
 
 ## 高层服务接口
 
@@ -129,6 +129,8 @@ ChannelFactory 提供单例，用于创建基于 DDS Topic 的通道。使用前
 
 示例配置位于 `examples/config/`，包含 JSON 和 XML 文件。随附 `dds.json` 的域 id 为 `10`，
 XML 绑定本机 `lo` 网卡并使用单播，适用于同主机通信；跨主机时需按实际网络修改配置。
+使用 T4 DDS 桥接时，`domain_id` 设为 `100`，`dds_uri` 使用 `file://./cyclonedds_bridge_whitelist.xml`。
+XML 中配置的地址需与本机桥接网卡一致。
 
 网卡方式初始化时，域 id 通过环境变量 `ZV_DDS_DOMAIN_ID` 设置，未设置时使用域 0；使用配置文件时以文件中的域 id 为准。
 
@@ -149,9 +151,9 @@ zv::robot::ChannelFactory::Instance()->Init(std::string("examples/config/dds.jso
 
 | 函数名     | CreateRecvChannel |
 |-----------|------|
-| 函数原型   | 模板通道指针 CreateRecvChannel(const std::string& name, std::function<void(const void*)> callback, int32_t queue_len = 0, bool reliable = true) |
+| 函数原型   | 模板通道指针 CreateRecvChannel(const std::string& name, std::function<void(const void*)> callback, int32_t queue_len = 0, bool reliable = true, bool transient_local = false) |
 | 功能概述   | 指定名称，创建一个指定消息类型为 MSG 的用于接收数据的通道 |
-| 参数       | name：通道名；callback：消息到达时的回调函数；queue_len：大于 0 时设置 DDS KeepLast 历史深度，为 0 时沿用默认历史策略；reliable：true 为可靠传输，false 为尽力传输 |
+| 参数       | name：通道名；callback：消息到达时的回调函数；queue_len：大于 0 时设置 DDS KeepLast 历史深度，为 0 时沿用默认历史策略；reliable：true 为可靠传输，false 为尽力传输。transient_local 为 true 时可接收兼容发布端保留的样本 |
 | 返回值     | 模板通道指针 |
 | 备注       | 回调在 DDS 接收线程执行，应避免耗时处理；queue_len 仅调整 DDS 历史深度，不创建独立处理线程 |
 
@@ -240,9 +242,9 @@ int main()
 
 | 函数名     | InitChannel |
 |-----------|------|
-| 函数原型   | void InitChannel(const std::function<void(const void*)>& handler, int64_t queue_len = 0, bool reliable = true) |
+| 函数原型   | void InitChannel(const std::function<void(const void*)>& handler, int64_t queue_len = 0, bool reliable = true, bool transient_local = false) |
 | 功能概述   | 初始化 Channel，准备用于接收或处理消息 |
-| 参数       | handler：消息到达时的回调函数；queue_len：大于 0 时设置 DDS KeepLast 历史深度，为 0 时沿用默认历史策略；reliable：true 为可靠传输，false 为尽力传输 |
+| 参数       | handler：消息到达时的回调函数；queue_len：大于 0 时设置 DDS KeepLast 历史深度，为 0 时沿用默认历史策略；reliable：true 为可靠传输，false 为尽力传输。transient_local 为 true 时可接收兼容发布端保留的样本 |
 | 返回值     | 无 |
 | 备注       | 回调在 DDS 接收线程执行，应避免耗时处理；queue_len 仅调整 DDS 历史深度，不创建独立处理线程 |
 
@@ -374,7 +376,7 @@ uint8 priority
 | config      | `getup`        | `stand` / `lie` / `face` | 设置准备姿态：站立起身 / 躺起起身 / 趴起起身             |
 | config      | `nav`          | `manual` / `auto` / `follow` | 设置导航模式                           |
 | config      | `speed`        | `std` / `high` | 设置速度模式                                         |
-| config      | `mode`         | `rl` / `mix` / `spec` / `mocap` / `app` | 设置控制模式               |
+| config      | `mode`         | `rl` / `spec` / `mocap` / `app` | 设置控制模式               |
 | reset       | `reset_fault`  | —        | 提交故障复位意图                                           |
 
 **status 参数说明**
@@ -495,6 +497,23 @@ string fault_reason
 | STATE_DAMP (11)         | 阻尼           |
 | STATE_SHUTDOWN (12)     | 关闭           |
 
+**可靠意图请求与确认**
+
+`robot_interfaces/msg/RobotIntentRequest` 由 `request_id` 和原始 `RobotIntent` 组成。
+每次逻辑请求使用唯一的非空 ID，重发沿用同一 ID。Gateway 返回
+`robot_interfaces/msg/RobotIntentAck`，包含 `request_id`、`source`、`status` 和 `detail`。
+`status` 为 `RECEIVED（0）`、`DUPLICATE（1）` 或 `REJECTED（2）`，
+表示 Gateway 的处理结果。动作结果通过机器人状态确认。
+SDK 的 `ReliableIntentClient` 接收固件配置中的请求与确认 DDS topic，
+按请求 ID 和来源匹配确认，并在等待超时前重发同一请求。
+T4 可靠意图请求与确认分别使用 ROS2 话题 `/robot/input/intent_reliable` 和 `/robot/input/intent_ack`，
+对应的 DDS 话题为 `rt/robot/input/intent_reliable` 和 `rt/robot/input/intent_ack`。
+
+**全部模型与受控模型**
+
+- 全部模型清单通过 ROS2 话题 `/robot/rl_manager/models` 获取，对应 DDS 话题 `rt/robot/rl_manager/models` 和消息类型 `robot_interfaces/msg/RlModelList`。`models` 包含当前平台全部已注册的 RL 模型，另提供 `runtime_platform` 和 `default_model_name`。C++ 示例位于 `examples/highcmd/rl_model_list_subscriber.cpp`。
+- 受控模型清单通过 sport RPC 7002 和 `LocoClient::GetControlledModels` 查询，返回 `zv_apid` 配置的模型名称。原方法 `GetSupportedModels` 也返回受控模型。
+
 **3. 发布 RobotIntent 示例**
 
 示例路径：`examples/highcmd/intent_publisher.cpp`
@@ -527,10 +546,9 @@ example::InitDds(options.network_interface, options.use_config);
 zv::robot::ChannelPublisher<robot_interfaces::msg::dds_::RobotIntent_> publisher("rt/robot/input/intent");
 publisher.InitChannel();
 
-// 4. 注册停止信号；Stop 将 running 置为 0，使发布循环退出
-std::signal(SIGINT, Stop);
-std::signal(SIGTERM, Stop);
-Wait(500);  // 等待 DDS 发现，单次发送同样可以匹配已有订阅者。
+// 4. 注册停止信号并等待 DDS 发现。
+example::InstallStopHandler();
+example::SleepFor(std::chrono::milliseconds(500));
 
 // 5. 每次发送前更新消息时间戳，分别写入秒和纳秒
 const auto stamp = [&] {
@@ -542,15 +560,15 @@ const auto stamp = [&] {
 };
 
 // 6. 按设定次数和周期发布同一类意图；count=0 时持续发送，直到收到停止信号
-for (int sent = 0; running && (count == 0 || sent < count); ++sent) {
+for (int sent = 0; !example::StopRequested() && (count == 0 || sent < count); ++sent) {
     stamp();
     publisher.Write(intent);
     std::cout << "Published rt/robot/input/intent count=" << sent + 1 << std::endl;
-    if (count == 0 || sent + 1 < count) Wait(period);
+    if (count == 0 || sent + 1 < count) example::SleepFor(std::chrono::milliseconds(period));
 }
 
 // 7. 持续发布结束或收到停止信号时，运动意图补发一帧零速度
-if ((count == 0 || !running) && intent.intent_type_() == "motion") {
+if ((count == 0 || example::StopRequested()) && intent.intent_type_() == "motion") {
     intent.linear_x_mps_(0);
     intent.linear_y_mps_(0);
     intent.angular_z_radps_(0);
@@ -620,7 +638,7 @@ int main()
 
 **5. 订阅电池信息示例**
 
-ROS2 话题 `/robot/battery/battery_info` 对应 DDS 话题 `rt/robot/battery/battery_info`，
+ROS2 话题 `/robot/battery/info` 对应 DDS 话题 `rt/robot/battery/info`，
 消息类型为 `robot_interfaces::msg::dds_::BatteryInfo_`。使用与电池发布端一致的域 ID 和网卡，
 经 DDS 桥接时确保该话题已配置桥接。订阅仅接收数据，不发送运动指令。
 
@@ -636,7 +654,7 @@ int main()
     using BatteryInfo = robot_interfaces::msg::dds_::BatteryInfo_;
     // 初始化与机器人相同的 DDS 域和网络接口。
     ChannelFactory::Instance()->Init(0);
-    ChannelSubscriber<BatteryInfo> subscriber("rt/robot/battery/battery_info");
+    ChannelSubscriber<BatteryInfo> subscriber("rt/robot/battery/info");
     subscriber.InitChannel([](const void * message) {
         const auto & battery = *static_cast<const BatteryInfo *>(message);
         // 总压、电流、SOC 的原始分辨率分别为 0.1 V、0.1 A、0.1%。
@@ -721,6 +739,17 @@ int main()
 `McapMessage::DecodeSchemaJson()` 支持基于内嵌 ROS2 消息定义解析 CDR1，不按话题名做业务分类。
 `DownloadRecording()` 与 `StopAndDownload()` 同时下载 MCAP 和机器人端同目录的 `metadata.yaml`，
 元数据保存到本地 MCAP 同目录；每份录制应使用独立目录，两份文件都成功下载才返回成功。
+
+## 音频播放接口
+
+`zv::robot::AudioRkClient::PublishRequest` 用于提交 RK 播放请求（`audio_rk` RPC 6101）。
+服务端将请求发布到 ROS2 话题 `/robot/audio/request`，消息类型为 `robot_interfaces/msg/AudioRequest`。
+`kind` 为 1 时播放提示音、为 2 时播放文件、为 3 时播报文本，`name` 对应提示音标识、文件路径或文本。
+`priority` 默认为 100，`interrupt` 默认为 false。
+
+RPC 返回 0 且 `success=true` 表示请求已提交。播放状态来自 `/robot/audio/status`（`robot_interfaces/msg/SpeakStatus`），
+以 `api_id=0` 的事件转发到 DDS 话题 `rt/rpc/audio_rk/response`，包含 `status`、`current_text` 和 `queue_size`。
+C++ 示例路径：`examples/sensor/audio_rk.cpp`。
 
 ## SLAM 导航接口
 
@@ -817,10 +846,12 @@ int main()
 | `scene_id` | 导览场景 ID，随附配置为 `2112734270341910528` |
 | `waypoints` | 按数组顺序访问的点位；`enabled=false` 时跳过该点 |
 | `coordinateX` / `coordinateY` / `coordinateA` | 地图绝对坐标 X、Y（米）及 Yaw（弧度），Z 为 0 |
-| `wav_file` | 机器人音频播放器主机上的 WAV 绝对路径，通过 `AudioClient::PlayWavFile` 同步播放 |
+| `wav_file` | WAV 在所选播放器主机上的绝对路径 |
+| `audio_backend` | 默认 `rk`，使用 RK 播放接口。设为 `nx` 时使用 NX 的 WAV 文件播放接口 |
+| `audio_timeout_s` | 播放等待总超时，默认 120 秒 |
 | `actions` | 语音期间按数组顺序下发的动作编排；每项可使用不同模型，空数组表示只播放语音 |
 | `actions[].model` | 本步骤的 `t4_zl*` 一次性动作模型，同一模型可在多个步骤中出现 |
-| `actions[].delay_s` | 下发前等待间隔，默认 0 秒，不能为负；首项相对语音调用开始，后续项相对上一动作请求开始 |
+| `actions[].delay_s` | 下发前等待间隔，默认 0 秒，不能为负。RK 首项从播放器报告开始播放计时，NX 首项从播放调用开始计时，后续项从上一动作请求开始计时 |
 | `action_model` / `action_once` | 兼容旧单模型配置，不与 `actions` 同时使用；`t4_zl*` 转为一个立即下发的步骤，其他循环动作按 `action_once` 控制并等待返回行走模型 |
 | `wait_after_s` | 讲解流程结束后的额外停留秒数 |
 | `navigation_timeout_s` | 等待本次导航最终结果的超时，默认 300 秒 |
@@ -834,7 +865,10 @@ WAV 路径以各点的 `wav_file` 为准，不按点位名称推导，需提前�
 复用已有定位时要求场景一致且导航就绪。导航结果 `0` 表示接受，继续等待同一请求的最终结果；
 `1` 表示成功，此时开始讲解；`2` 表示失败，打印后端原始响应并结束。
 到达、位置、朝向及定位误差由导航后端判断，示例不再自行校验，也不根据导航就绪状态判定到达。
-WAV 成功要求 RPC 返回 `0` 且播放结果 `success=true`。`t4_zl*` 为一次性动作，语音播放期间
+RK 提交播放后，导览先等待播放器报告 `PLAYING`，再等待 `IDLE` 且 `queue_size=0`。
+NX 通过 `AudioClient::PlayWavFile` 同步播放，成功要求 RPC 返回 `0` 且播放结果 `success=true`。
+
+`t4_zl*` 为一次性动作，语音播放期间
 通过 `SetModel` 按编排顺序及各步骤等待间隔下发，不等待状态中的模型名称匹配，
 不发送结束、暂停或切回行走模型的命令。语音结束后停止后续步骤，已触发的动作由机器人自行完成。
 动作间隔应不小于前一动作时长，并留足完整播放时间。例如先下发 `t4_zl1`，至少 14.76 秒后下发 `t4_zl2`：
@@ -853,7 +887,7 @@ WAV 成功要求 RPC 返回 `0` 且播放结果 `success=true`。`t4_zl*` 为一
 按本次导航请求 ID 等待 `zv_api` 转发的最终结果，无需额外订阅原生 `/slam/status`。
 导航失败、通信异常或等待超时则结束导览，不自动重发、恢复导航或等待人工确认。
 错误或中断退出时尝试取消自身导航、暂停自身仍在播放的循环讲解动作；一次性动作停止后续下发，
-已触发的动作自行完成。已发出的同步音频请求仍等待完成或超时，程序不自动关闭 SLAM。
+已触发的动作自行完成。已发出的 NX 同步播放请求可能等待到完成或超时，程序不自动关闭 SLAM。
 
 #### 地图管理
 
@@ -1173,6 +1207,8 @@ int main()
 
 ​    该示例演示了如何使用 SDK 订阅 IMU 与组合导航融合数据（NavAll_），话题为 rt/robot/imu/nav_all（对应 robot_external_bridge 的 /robot/imu/nav_all），并在回调函数中读取加速度、角速度、欧拉角、四元数、GNSS 经纬高、东北天速度、UTC 时间、融合/GNSS 状态、温度与气压等信息。
 
+订阅 QoS 为 `best_effort`、`keep_last`，深度为 `5`。
+
 ```cpp
 #include <chrono>
 #include <iostream>
@@ -1236,8 +1272,8 @@ int main()
     // 3. 创建 Subscriber 对象，绑定话题和消息类型
     ChannelSubscriber<yesense_interface::msg::dds_::NavAll_> subscriber(NAV_ALL_TOPIC);
 
-    // 4. 初始化通信通道并注册回调函数
-    subscriber.InitChannel(Handler, 10, true);
+    // 4. 注册回调函数，QoS 使用 best_effort / keep_last / depth 5
+    subscriber.InitChannel(Handler, 5, false);
 
     // 5. 保持进程运行，Subscriber 在内部线程接收消息并调用 Handler
     while (true) {
@@ -1295,6 +1331,11 @@ int main()
     return 0;
 }
 ```
+
+**球检测与灵巧手示例**
+
+- `examples/sensor/ball_subscriber.cpp` 订阅固件配置的 `robot_interfaces/msg/Ball` 话题，读取消息头、`x`、`y` 和 `confidence`。坐标含义以发布端为准。
+- `examples/lowcmd/tool_control.cpp` 向固件配置的 `ToolCmd` 话题发布一帧单侧灵巧手命令，订阅 `ToolStates` 并用 `trace_id` 关联反馈。通过 `ToolControl.name` 选择 `Left` 或 `Right`，目标位置、压力或电流和动作时间各包含 6 个值。
 
 #### 消息类型介绍
 

@@ -36,7 +36,7 @@ public:
 
     template <typename MSG>
     void SetReader(DdsTopicChannelPtr<MSG> & channel_ptr, const std::function<void(const void *)> & handler,
-                   int32_t queue_len = 0, bool reliable = true)
+                   int32_t queue_len = 0, bool reliable = true, bool transient_local = false)
     {
         // 每个订阅者独立设置 QoS，避免修改共享的默认 reader_qos_。
         DdsReaderQos qos = reader_qos_;
@@ -47,6 +47,9 @@ public:
         }
         if (queue_len > 0) {
             qos << dds::core::policy::History::KeepLast(static_cast<uint32_t>(queue_len));
+        }
+        if (transient_local) {
+            qos << dds::core::policy::Durability::TransientLocal();
         }
         DdsReaderCallback cb(handler);
         channel_ptr->SetReader(subscriber_, qos, cb, queue_len);

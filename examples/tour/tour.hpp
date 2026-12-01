@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -15,11 +16,11 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include <zv/robot/audio/audio_client.hpp>
 #include <zv/robot/loco/loco_client.hpp>
 #include <zv/robot/slam/slam_client.hpp>
 #include <zv/third_party/nlohmann_json/json.hpp>
 
+#include "audio_player.hpp"
 #include "navigation_result.hpp"
 
 namespace tour
@@ -48,6 +49,7 @@ struct Config
     std::string scene_id;
     std::string navigation_model = "t4_walk";
     bool initialize_localization = true;
+    AudioBackend audio_backend = AudioBackend::Rk;
     double rpc_timeout_s = 10.0;
     double audio_timeout_s = 120.0;
     double localization_timeout_s = 120.0;
@@ -74,6 +76,9 @@ inline Config LoadConfig(const std::string & path)
     config.scene_id = json.at("scene_id").get<std::string>();
     config.navigation_model = json.value("navigation_model", config.navigation_model);
     config.initialize_localization = json.value("initialize_localization", true);
+    const auto backend = json.value("audio_backend", std::string("rk"));
+    if (backend == "nx") config.audio_backend = AudioBackend::Nx;
+    else if (backend != "rk") throw std::runtime_error("audio_backend 必须为 rk 或 nx");
     if (config.scene_id.empty() || config.navigation_model.empty())
         throw std::runtime_error("scene_id 和 navigation_model 不能为空");
     const std::vector<std::pair<std::string, double *>> numbers{
@@ -386,17 +391,24 @@ private:
         CheckRunning();
         Log("讲解：" + waypoint.name + "，WAV=" + waypoint.wav_file);
         zv::robot::WavPlaybackResult result;
+        std::atomic<bool> playing{false};
         const auto start = Clock::now();
         int32_t code;
         if (one_shot) {
-            // WAV RPC 同步等待播放结束，放到独立线程；运控客户端只由主线程调用。
+            // 播放放到独立线程；运控客户端只由主线程调用。
             auto playback = std::async(std::launch::async, [&] {
-                return audio_.PlayWavFile(waypoint.wav_file, result);
+                return audio_.PlayWavFile(waypoint.wav_file, result, playing);
             });
             auto next_action = start + std::chrono::duration<double>(waypoint.actions.front().delay_s);
+            bool timing_started = config_.audio_backend == AudioBackend::Nx;
             size_t executed = 0;
             while (playback.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready) {
                 CheckRunning();
+                if (!playing) continue;
+                if (!timing_started) {
+                    next_action = Clock::now() + std::chrono::duration<double>(waypoint.actions.front().delay_s);
+                    timing_started = true;
+                }
                 if (executed >= waypoint.actions.size() || Clock::now() < next_action) continue;
                 // 下发前再检查播放是否结束；已结束就不下发后续编排动作。
                 if (playback.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) break;
@@ -419,15 +431,16 @@ private:
             Log("动作编排下发结束：" + waypoint.name + "，已下发=" + std::to_string(executed) + "/" +
                 std::to_string(waypoint.actions.size()));
         } else {
-            code = audio_.PlayWavFile(waypoint.wav_file, result);
+            code = audio_.PlayWavFile(waypoint.wav_file, result, playing);
         }
         Log("WAV 返回：" + waypoint.name + "，code=" + std::to_string(code) + "，success=" +
-            (result.success ? "true" : "false") + "，duration_s=" + Fixed(result.duration_s) +
+            (result.success ? "true" : "false") + "，duration_s=" +
+            (result.duration_s < 0 ? "未知" : Fixed(result.duration_s)) +
             "，调用耗时=" + Fixed(std::chrono::duration<double>(Clock::now() - start).count()) +
             "s，error=" + result.error_msg);
         CheckCode(code, "播放 WAV");
         if (!result.success) throw std::runtime_error("WAV 播放失败：" + result.error_msg);
-        CheckRunning();  // 同步 WAV 返回时播放已结束；超时不自动重试。
+        CheckRunning();  // 收到播放结束后才继续导览。
         if (!action_owned_.empty()) {
             if (!waypoint.action_once && RobotState().activeModel == action_owned_) {
                 Log("FinishLoop 下发：model=" + action_owned_ + "，音频结束后退出动作循环");

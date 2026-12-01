@@ -1,10 +1,10 @@
 #include <chrono>
-#include <csignal>
 #include <iostream>
 #include <thread>
 #include <zv/robot/channel/channel_subscriber.hpp>
 
 #include "../dds_options.hpp"
+#include "../example_runtime.hpp"
 #include "JointStates_.hpp"
 
 // 订阅的话题名（机器人全关节状态，对应 /robot/driver/joint_states）
@@ -15,12 +15,6 @@ static constexpr bool LOW_STATE_RELIABLE = false;
 
 using namespace zv::robot;
 using namespace zv::common;
-
-namespace
-{
-volatile std::sig_atomic_t running = 1;
-void Stop(int) { running = 0; }
-}  // namespace
 
 // 1. 消息回调函数，当有 JointStates_ 消息到达指定话题时，SDK 自动调用该函数
 void Handler(const void * msg)
@@ -67,9 +61,8 @@ int main(int argc, const char * const argv[])
     subscriber.InitChannel(Handler, LOW_STATE_QUEUE_LEN, LOW_STATE_RELIABLE);
 
     // 5. 保持进程运行，Subscriber 在内部线程接收消息并调用 Handler
-    std::signal(SIGINT, Stop);
-    std::signal(SIGTERM, Stop);
-    while (running) {
+    example::InstallStopHandler();
+    while (!example::StopRequested()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     subscriber.CloseChannel();

@@ -1,14 +1,12 @@
 # Resolve the packaged SDK and this Python example's connection options.
 import pathlib as _sdk_pathlib
 import sys
-sys.path.insert(0, str(_sdk_pathlib.Path(__file__).resolve().parents[2] / "libs/python"))
 sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[1]))
 
-import signal
-import threading
 import time
 
 import dds_options
+from example_runtime import load_sdk, stop_event
 
 
 def main():
@@ -40,7 +38,7 @@ def main():
     except (ValueError, OverflowError) as error:
         parser.error(str(error))
 
-    import zv_robot_sdk_python as zv
+    zv = load_sdk(prefer_bundled=True)
     if args.topic == "head":
         topic = "rt/robot/external/head_control"
         message = zv.HeadControl_()
@@ -64,9 +62,7 @@ def main():
         publisher = zv.ChannelPublisher_Twist_(topic)
     dds_options.init(zv, args)
     publisher.InitChannel()
-    stopped = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stopped.set())
+    stopped = stop_event()
     try:
         stopped.wait(0.5)
         sent = 0

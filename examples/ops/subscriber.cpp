@@ -1,16 +1,11 @@
 #include <chrono>
-#include <csignal>
 #include <iostream>
 #include <thread>
-#include <zv/third_party/nlohmann_json/json.hpp>
 #include <zv/robot/ops/diagnostics_subscriber.hpp>
-#include "../dds_options.hpp"
+#include <zv/third_party/nlohmann_json/json.hpp>
 
-namespace
-{
-volatile std::sig_atomic_t stopped = 0;
-void Stop(int) { stopped = 1; }
-}
+#include "../dds_options.hpp"
+#include "../example_runtime.hpp"
 
 int main(int argc, char ** argv)
 {
@@ -23,9 +18,8 @@ int main(int argc, char ** argv)
         zv::robot::DiagnosticsSubscriber subscriber;
         if (options.use_config) subscriber.Init(example::DdsConfigPath());
         else subscriber.Init(0, options.network_interface);
-        std::signal(SIGINT, Stop);
-        std::signal(SIGTERM, Stop);
-        while (!stopped) {
+        example::InstallStopHandler();
+        while (!example::StopRequested()) {
             diagnostic_msgs::msg::dds_::DiagnosticArray_ message;
             if (subscriber.Take(message)) {
                 // 每行输出一帧完整诊断数据，保留正常项与诊断详情。

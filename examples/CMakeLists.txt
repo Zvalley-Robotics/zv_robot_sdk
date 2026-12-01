@@ -101,15 +101,20 @@ add_sdk_example(lowcmdSubscriber lowcmd/subscriber.cpp)
 add_sdk_example(loco highcmd/loco.cpp)
 add_sdk_example(robotIntentPublisher highcmd/intent_publisher.cpp)
 add_sdk_example(robotStateSubscriber highcmd/state_subscriber.cpp)
+add_sdk_example(rlModelListSubscriber highcmd/rl_model_list_subscriber.cpp)
 add_sdk_example(batterySubscriber sensor/battery_subscriber.cpp)
+add_sdk_example(ballSubscriber sensor/ball_subscriber.cpp)
+add_sdk_example(toolControl lowcmd/tool_control.cpp)
 add_sdk_example(slam slam/slam.cpp)
 add_sdk_example(tour tour/tour.cpp)
+target_sources(tour PRIVATE tour/tour_command.cpp)
 add_sdk_example(dataCollection data_collection/data_collection.cpp)
 add_sdk_example(streamer streamer/streamer.cpp)
 add_sdk_example(cameraPreview sensor/camera_preview.cpp)
 add_sdk_example(cameraSubscriber sensor/camera_subscriber.cpp)
 add_sdk_example(auth auth/auth.cpp)
 add_sdk_example(audio sensor/audio.cpp)
+add_sdk_example(audioRk sensor/audio_rk.cpp)
 add_sdk_example(teleop teleop/teleop.cpp)
 add_sdk_example(imuNavSubscriber sensor/imu_nav_subscriber.cpp)
 add_sdk_example(t3StateMonitor t3/state_monitor.cpp)
@@ -124,7 +129,10 @@ set(ZV_ROBOT_SDK_EXAMPLE_TARGETS
     loco
     robotIntentPublisher
     robotStateSubscriber
+    rlModelListSubscriber
     batterySubscriber
+    ballSubscriber
+    toolControl
     slam
     tour
     dataCollection
@@ -133,6 +141,7 @@ set(ZV_ROBOT_SDK_EXAMPLE_TARGETS
     cameraSubscriber
     auth
     audio
+    audioRk
     teleop
     imuNavSubscriber
     t3StateMonitor

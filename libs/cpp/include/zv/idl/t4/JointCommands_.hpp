@@ -35,6 +35,10 @@ const uint8_t TYPE_PREPARE_ = 3;
 
 const uint8_t TYPE_RUN_ = 4;
 
+const uint8_t TYPE_EXTERNAL_ = 5;
+
+const uint8_t TYPE_RUN_LOW_ = 6;
+
 }
 
 class JointCommands_

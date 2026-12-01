@@ -2,14 +2,13 @@
 
 # Resolve the packaged SDK when this example is run directly.
 import pathlib as _sdk_pathlib
-import sys as _sdk_sys
-_sdk_sys.path.insert(0, str(_sdk_pathlib.Path(__file__).resolve().parents[2] / "libs" / "python"))
 
 import argparse
 import math
-import signal
 import sys
-import threading
+
+sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[1]))
+from example_runtime import load_sdk, stop_event
 
 
 CATALOG = (
@@ -96,7 +95,7 @@ def format_message(name, count, msg):
 
 
 def run(args, stopped):
-    import zv_robot_sdk_python as zv
+    zv = load_sdk(prefer_bundled=True)
 
     if getattr(args, "use_config", False):
         config = _sdk_pathlib.Path(__file__).resolve().parents[1] / "config/dds.json"
@@ -130,9 +129,7 @@ def run(args, stopped):
 
 def main():
     args = parse_args()
-    stopped = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stopped.set())
+    stopped = stop_event()
     try:
         return run(args, stopped)
     except (ImportError, AttributeError, RuntimeError) as exc:

@@ -28,6 +28,15 @@ inline int ParseInteger(const std::string & value, int minimum, int maximum)
     return result;
 }
 
+inline const std::string & RequireOption(const DdsArguments & options, const std::string & key)
+{
+    const auto found = options.values.find(key);
+    if (found == options.values.end() || found->second.empty()) {
+        throw std::invalid_argument("Missing --" + key);
+    }
+    return found->second;
+}
+
 inline DdsArguments ParseDdsArguments(int argc, const char * const argv[],
                                       const std::set<std::string> & extra_keys = {})
 {
