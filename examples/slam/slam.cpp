@@ -142,7 +142,7 @@ int main(int argc, char const * argv[])
     }
 
     if (argc == 1 || args.count("help")) {
-        std::cout << "Usage: slam [--network_interface=<iface>] [--use_config] <command[=args]>\n"
+        std::cout << "用法：slam [--network_interface=<iface>] [--use_config] <命令[=参数]>\n"
                      "\n"
                      "建图命令:\n"
                      "  --start_mapping=<scene_id> <type>   开启建图 (type: indoor|outdoor)\n"

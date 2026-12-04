@@ -17,12 +17,12 @@ int main(int argc, const char * const argv[])
                                         "angular_x", "angular_y", "angular_z", "count", "period_ms"});
         if (options.help || argc == 1) {
             std::cout << "HeadControl -> rt/robot/external/head_control; Twist -> rt/cmd_vel\n"
-                         "Options: [--use_config] [--network_interface=<iface>] \n"
+                         "选项： [--use_config] [--network_interface=<iface>] \n"
                          "  [--topic=head|velocity] [--count=1] [--period_ms=50]\n"
                          "  [--yaw=0] [--pitch=0] [--is_relative=0|1]\n"
                          "  [--linear_x=0] [--linear_y=0] [--linear_z=0]\n"
                          "  [--angular_x=0] [--angular_y=0] [--angular_z=0]\n"
-                         "count=0: publish until stopped; Twist sends zero velocity on stop.\n";
+                         "count=0 持续发布，停止发送 Twist 时补发零速度。\n";
             return 0;
         }
         const auto value = [&](const std::string & key, const std::string & fallback) {

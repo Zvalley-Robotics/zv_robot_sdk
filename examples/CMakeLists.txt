@@ -104,9 +104,12 @@ add_sdk_example(robotStateSubscriber highcmd/state_subscriber.cpp)
 add_sdk_example(rlModelListSubscriber highcmd/rl_model_list_subscriber.cpp)
 add_sdk_example(batterySubscriber sensor/battery_subscriber.cpp)
 add_sdk_example(ballSubscriber sensor/ball_subscriber.cpp)
-add_sdk_example(toolControl lowcmd/tool_control.cpp)
+add_sdk_example(lidarSubscriber sensor/lidar_subscriber.cpp)
+add_sdk_example(handSkills lowcmd/hand_skills.cpp)
 add_sdk_example(slam slam/slam.cpp)
 add_sdk_example(tour tour/tour.cpp)
+add_sdk_example(robotcup robotcup/robotcup.cpp)
+add_sdk_example(tourMapping tour/mapping.cpp)
 target_sources(tour PRIVATE tour/tour_command.cpp)
 add_sdk_example(dataCollection data_collection/data_collection.cpp)
 add_sdk_example(streamer streamer/streamer.cpp)
@@ -132,9 +135,12 @@ set(ZV_ROBOT_SDK_EXAMPLE_TARGETS
     rlModelListSubscriber
     batterySubscriber
     ballSubscriber
-    toolControl
+    lidarSubscriber
+    handSkills
     slam
     tour
+    robotcup
+    tourMapping
     dataCollection
     streamer
     cameraPreview

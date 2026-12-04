@@ -864,6 +864,42 @@ WAV 路径以各点的 `wav_file` 为准，不按点位名称推导，需提前�
 导览需事先满足机器人导航的运控条件；程序可在 SLAM 空闲时加载指定场景自动定位，
 复用已有定位时要求场景一致且导航就绪。导航结果 `0` 表示接受，继续等待同一请求的最终结果；
 `1` 表示成功，此时开始讲解；`2` 表示失败，打印后端原始响应并结束。
+
+#### 配置化任务执行
+
+任务示例 `examples/robotcup/robotcup.cpp` 接收 `/robot/task/instruction` 上的
+`std_msgs/msg/String` 消息。消息内容为 JSON，`tasks` 内的任务按 `action`、`object` 和
+`location` 匹配规则，依次执行导航、视觉检测、运控模型切换和抓放等动作，完成后可选语音播报。
+视觉检测由任务流程按需触发。`identify` 保存待拣物品，后续 `sort` 按清单抓放并复检。默认检测触发话题为
+`/yolo_obb/object/detect`，结果话题为 `/yolo_obb/object/result`。
+
+`examples/config/robotcup_home.json` 配置家庭赛从第一点位自动导航至第二点位，
+到达后接收取放等任务。`examples/config/robotcup_industrial.json` 配置工业赛先接收指令，
+再到工位一识别物品，前往工位二按类别调用抓取和放置技能。家庭赛按指令物品匹配抓取类别，
+在配置的运控模型生效后抓取，放置目标使用机械臂末端坐标。
+
+家庭赛的茶几整理按 `table_sort.bins.left` 和 `table_sort.bins.right` 为两个筐配置物品类别，
+入筐时使用对应手臂的默认放置关节位。
+归属筐的手臂抓取返回 `-1` 时，另一只手将物品放到配置的公共中转位置，再由原手臂抓回并入筐。
+
+##### 抓取和放置话题
+
+以下方向以技能节点为准。`{arm}` 为 `left` 或 `right`。
+
+| 方向 | 话题 | 消息 | 业务信息 |
+| --- | --- | --- | --- |
+| 订阅 | `/robocup/{arm}/grasp/target` | `std_msgs/String` | `data` 为物品类型名，如 `orange`，触发该臂抓取 |
+| 发布 | `/robocup/{arm}/grasp/result` | `std_msgs/Int32` | 该臂抓取结果，`0` 成功，`-1` 不可达，`-2` 抓取失败。发布端以 transient local 保留最新一条 |
+| 订阅 | `/robocup/{arm}/place/target` | `std_msgs/String` | `data` 为 JSON，可指定 `position: [x,y,z]`，或用 `{"use_default":true}` 选择该臂默认放置关节位。两种方式均可指定 `hold_sec` |
+| 发布 | `/robocup/{arm}/place/result` | `std_msgs/Bool` | 该臂放置结果 |
+
+话题决定请求手臂，技能节点据此选择逆解服务、末端帧、发布槽位和补偿索引。
+右臂沿用已标定航点。左臂起手航点待标定，当前请求在启动手臂运动前返回失败，
+填入左臂标定航点后可启用。
+
+省略 `orientation` 时，末端 x 轴朝下，yaw 取肩膀参考帧至放置点连线的基准方位。
+`hold_sec` 默认为 0.5 秒，表示末端到位后保持多久再松手。
+抓取和放置串行执行，收到当前手臂的成功结果后继续。
 到达、位置、朝向及定位误差由导航后端判断，示例不再自行校验，也不根据导航就绪状态判定到达。
 RK 提交播放后，导览先等待播放器报告 `PLAYING`，再等待 `IDLE` 且 `queue_size=0`。
 NX 通过 `AudioClient::PlayWavFile` 同步播放，成功要求 RPC 返回 `0` 且播放结果 `success=true`。
@@ -1332,10 +1368,28 @@ int main()
 }
 ```
 
-**球检测与灵巧手示例**
+**Livox 雷达点云订阅**
+
+- 默认订阅 ROS 2 话题 `/livox/lidar`，对应 DDS 话题 `rt/livox/lidar`，消息为 `livox_ros_driver2/msg/CustomMsg`。C++ 示例见 `examples/sensor/lidar_subscriber.cpp`。
+- `CustomMsg` 包含采集时间基准、设备 ID、点数及 `CustomPoint` 数组。每个点含相对时间偏移、XYZ（米）、反射率、标签和线号。
+
+**球检测示例**
 
 - `examples/sensor/ball_subscriber.cpp` 订阅固件配置的 `robot_interfaces/msg/Ball` 话题，读取消息头、`x`、`y` 和 `confidence`。坐标含义以发布端为准。
-- `examples/lowcmd/tool_control.cpp` 向固件配置的 `ToolCmd` 话题发布一帧单侧灵巧手命令，订阅 `ToolStates` 并用 `trace_id` 关联反馈。通过 `ToolControl.name` 选择 `Left` 或 `Right`，目标位置、压力或电流和动作时间各包含 6 个值。
+
+**手部 IK、物品检测与灵巧手**
+
+初始化 `ChannelFactory` 后，抓取、放置、检测、IK 和单次手指位置控制使用 `<zv/robot/hand/hand_skill_client.hpp>` 的 `HandSkillClient`，由 `zv_api` 提供 RPC。灵巧手状态与 TF 使用 `<zv/robot/hand/hand_skills.hpp>`。C++ 示例见 `examples/lowcmd/hand_skills.cpp`。
+
+| 接口 | 话题 | 说明 |
+| --- | --- | --- |
+| `HandSkillClient::Grasp` | `/rpc/hand/{request,response}` | 发送物品名。返回 `0` 成功、`-1` 不可达、`-2` 抓取失败。 |
+| `HandSkillClient::Place` | `/rpc/hand/{request,response}` | 使用该臂默认放置位或填写末端坐标（米）、可选姿态及松手前保持时间（秒）。 |
+| `HandSkillClient::DetectObjects` | `/rpc/hand/{request,response}` | 触发单次检测并返回物品列表。每项含类别、父子坐标系、位置（米）与姿态（xyzw）。空列表表示未检出。 |
+| `HandSkillClient::Solve` | `/rpc/hand/{request,response}` | 输入抓取中心位姿（米、四元数 xyzw），参考帧可传 `torso_link` 或按运行模型指定。返回可达性、缓存标记、求解状态和单点 7 关节结果（rad）。仅触发求解。 |
+| `HandSkillClient::SetPositions` | `/rpc/hand/{request,response}` | 单次发送指定侧的 6 路手指目标位置，范围 0～1000。返回发送结果。 |
+| `HandTransformClient::LookupTransform` | `/hand_tf/tf`、`/hand_tf/tf_static` | 查询源坐标系在目标坐标系中的最新位姿。支持多级静态与动态变换，动态反馈接收有效期默认 1000 ms。 |
+| `Revo2Client::SetPositions`、`GetPositions` | `/robot/tool_control/tool_cmd`、`/robot/tool_control/tool_states` | 每侧 6 路位置按拇指弯曲、拇指侧摆、食指、中指、无名指、小指排序，范围 0～1000。每个客户端对同侧变化目标发送一次，查询返回所选侧最新实测位置。 |
 
 #### 消息类型介绍
 

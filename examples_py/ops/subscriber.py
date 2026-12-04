@@ -15,7 +15,7 @@ import zv_robot_sdk_python as zv
 
 
 def main():
-    args = parser("Subscribe /diagnostics_agg").parse_args()
+    args = parser("订阅 /diagnostics_agg 聚合诊断话题").parse_args()
     validate(args)
     subscriber = zv.DiagnosticsSubscriber()
     stopped = False

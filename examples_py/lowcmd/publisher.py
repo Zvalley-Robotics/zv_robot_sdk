@@ -10,7 +10,7 @@ from example_runtime import load_sdk, stop_event
 
 
 def main():
-    parser = dds_options.parser("Publish HeadControl or Twist DDS messages")
+    parser = dds_options.parser("发布 HeadControl 或 Twist 的 DDS 消息")
     parser.add_argument("--topic", choices=("head", "velocity"), default="head")
     parser.add_argument("--yaw", type=float, default=0)
     parser.add_argument("--pitch", type=float, default=0)
@@ -21,7 +21,7 @@ def main():
     parser.add_argument("--angular_x", type=float, default=0)
     parser.add_argument("--angular_y", type=float, default=0)
     parser.add_argument("--angular_z", type=float, default=0)
-    parser.add_argument("--count", type=int, default=1, help="0 publishes until stopped")
+    parser.add_argument("--count", type=int, default=1, help="0 表示持续发布，直到手动停止")
     parser.add_argument("--period_ms", type=int, default=50)
     if len(sys.argv) == 1:
         parser.print_help()

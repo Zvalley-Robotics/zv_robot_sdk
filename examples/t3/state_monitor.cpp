@@ -364,6 +364,11 @@ int main(int argc, char ** argv)
     bool use_config = false;
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
+        if (argument == "--help" || argument == "-h") {
+            std::cout << "用法：t3StateMonitor [--topics=话题1,话题2] [--hz=1] [--use_config]\n"
+                         "订阅 T3 状态话题并输出快照，默认监控全部话题。\n";
+            return 0;
+        }
         if (argument == "--use_config") use_config = true;
         if (argument.rfind("--use_config=", 0) == 0) {
             std::cerr << "--use_config 不接受取值" << std::endl;

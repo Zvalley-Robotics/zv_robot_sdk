@@ -12,7 +12,7 @@ int main(int argc, char ** argv)
     try {
         const auto options = example::ParseDdsArguments(argc, argv);
         if (options.help) {
-            std::cout << "diagnosticsSubscriber [--use_config | --network_interface=...]\n";
+            std::cout << "用法：diagnosticsSubscriber [--use_config | --network_interface=...]\n";
             return 0;
         }
         zv::robot::DiagnosticsSubscriber subscriber;

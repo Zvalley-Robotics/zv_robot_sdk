@@ -2,41 +2,54 @@
 import pathlib as _sdk_pathlib
 import sys as _sdk_sys
 _sdk_sys.path.insert(0, str(_sdk_pathlib.Path(__file__).resolve().parents[2] / "libs" / "python"))
+_sdk_sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[1]))
 
 DDS_CONFIG_PATH = _sdk_pathlib.Path(__file__).resolve().parents[1] / "config/dds.json"
 
-import argparse
+import math
 import sys
 
 import zv_robot_sdk_python as zv
 
+from dds_options import ChineseArgumentParser
 
-def parse_args():
-    parser = argparse.ArgumentParser(description="ZV auth client example")
-    parser.add_argument("--network-interface", default="")
+
+def parse_args(argv=None):
+    parser = ChineseArgumentParser(description="SDK 文件访问鉴权示例", allow_abbrev=False)
+    parser.add_argument("--network-interface", "--network_interface", default="")
     parser.add_argument("--use-config", "--use_config", action="store_true",
-                        help="use examples_py/config/dds.json; uses domain ID and network settings from the file")
+                        help="使用 examples_py/config/dds.json 中的域 ID 和网络设置")
     parser.add_argument("--timeout", type=float, default=10.0)
     commands = parser.add_mutually_exclusive_group(required=True)
     commands.add_argument(
-        "--request-access",
+        "--request-access", "--request_access",
         nargs="?",
         const="file",
         metavar="TYPE",
-        help="request raw access metadata (default type: file)",
+        help="请求原始访问凭据，默认类型为 file",
     )
     commands.add_argument(
-        "--request-file-access",
+        "--request-file-access", "--request_file_access",
         action="store_true",
-        help="request parsed file access metadata and revoke it",
+        help="解析文件访问凭据并撤销授权",
     )
     commands.add_argument(
         "--download",
         nargs=2,
         metavar=("REMOTE_PATH", "LOCAL_PATH"),
-        help="request file access, download a file, then revoke access",
+        help="获取文件访问凭据并下载，随后撤销授权",
     )
-    return parser.parse_args()
+    argv = sys.argv[1:] if argv is None else argv
+    args = []
+    for arg in argv:
+        if arg.startswith("--download="):
+            paths = arg.partition("=")[2].split()
+            if len(paths) != 2:
+                parser.error("--download 需要远端和本地路径")
+            args.extend(["--download", *paths])
+        else:
+            args.append(arg)
+    return parser.parse_args(args or ["--help"])
 
 
 def report_error(operation, ret):
@@ -48,7 +61,7 @@ def report_error(operation, ret):
 
 def main():
     args = parse_args()
-    if args.timeout <= 0:
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
         print("timeout must be positive", file=sys.stderr)
         return 1
 

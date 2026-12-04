@@ -5,10 +5,37 @@
 [Python 示例](../../examples_py/tour/tour.py)通过 SDK Python 绑定调用同一导览流程，两端共用配置和日志。
 
 配置文件为 [../config/tour.json](../config/tour.json)。默认场景 ID 为用户指定的
-`2112734270341910528`。附件原场景 ID 为 `2110300321325387776`，本示例只提取其坐标；
-使用前需确认这些坐标适用于目标地图。附件 `pointCnt` 为 15，但 `pointList` 实际为 14 条，
-初始坐标按 `orderNo` 排序提取全部 14 条，原记录包含点位9之后的“点位16”，未补造缺失点位。
-当前点位名称、音频关联和动作以配置文件为准，可按实际讲解内容修改。
+`2112734270341910528`。本示例只提取其坐标；
+使用前需确认这些坐标适用于目标地图，按实际讲解内容修改当前点位名称、音频关联和动作。
+
+## 建图与打点
+
+使用 [C++ 示例 `tourMapping`](mapping.cpp) 或 [Python 示例](../../examples_py/tour/mapping.py) 准备导览地图和点位。
+在 SDK 发布包根目录运行 C++ 示例。`slam_test` 替换为实际场景 ID，机器人移动由遥控器操作。
+
+```bash
+# 1. 开始建图，提示建图已启动后，遥控机器人覆盖目标区域
+./examples/build/tourMapping --use_config --scene_id=slam_test --action=start
+
+# 2. 停止并保存地图，确认保存成功，查看输出的 map_path 和文件路径
+./examples/build/tourMapping --use_config --scene_id=slam_test --action=stop
+
+# 3. 启动定位，等待 NAV_READY 后再打点或导航
+./examples/build/tourMapping --use_config --scene_id=slam_test --action=init
+
+# 4. 遥控到目标位置并停稳，读取点位；换点后修改 --name 重复执行
+./examples/build/tourMapping --use_config --scene_id=slam_test --action=point --name=p1
+```
+
+停止建图后需先定位才能读取位姿。地图保存在机器人端 `data/maps/<scene_id>/`，以程序返回路径为准；
+停止返回码 `0` 仅表示请求已接受，需确认保存成功后继续。定位默认等待 60 秒，可用 `--timeout=120` 调整。
+
+点位输出示例：`p1: {x: 1.2345, y: 2.3456, a: 0.7854}`，`x/y` 单位为米，`a` 为弧度。
+将同时输出的 JSON 填入 `examples/config/tour.json` 的 `waypoints`，补齐音频和动作即可运行导览。
+关闭 SLAM 或切换地图后，需重新定位；示例不自动修改 `tour.json`。
+
+Python 将上述命令中的 `./examples/build/tourMapping` 替换为 `python3 examples_py/tour/mapping.py`，参数相同。
+`--use_config` 分别读取 C++、Python 示例目录的 `config/dds.json`，使用前确认两份配置一致。
 
 ## 点位和讲解配置
 
@@ -102,31 +129,27 @@ NX 等待 WAV 播放 RPC 返回结果。RK 的 6101 只确认请求已提交，�
 RK 状态描述整个播放器，导览期间应独占播放器。没有收到所需状态时，超时退出。
 语音播放超时、动作请求失败或用户中断时停止后续下发与后续点位。
 
-## 编译和运行
+## 运行
 
-在已配置 SDK 源码构建目录中编译：
+按 [SDK 根目录 README](../../README.md) 准备示例程序，在 SDK 根目录运行：
 
 ```bash
-cmake -S . -B build -DBUILD_EXAMPLES=ON
-cmake --build build --target tour -j 3
-
 # 只查看配置和执行顺序，不初始化 DDS，不控制机器人。
-./build/examples/tour --config=examples/config/tour.json --check=true
+./examples/build/tour --config=examples/config/tour.json --check=true
 
 # WAV 文件准备完毕、定位/运控条件满足后再执行。DDS 两种方式二选一。
-./build/examples/tour --config=examples/config/tour.json --use_config
-./build/examples/tour --config=examples/config/tour.json --network_interface=eth0
+./examples/build/tour --config=examples/config/tour.json --use_config
+./examples/build/tour --config=examples/config/tour.json --network_interface=eth0
 ```
 
-不传 `--config` 时，从可执行文件所在目录向上查找 `config/tour.json`，兼容
-`examples/build`、制品的 `examples/bin/<arch>` 和安装后的示例目录。
-构建目录不在项目下时请显式指定 `--config`。DDS 文件模式沿用
+不传 `--config` 时，从可执行文件所在目录向上查找 `config/tour.json`。
+如果可执行文件位于项目目录外，请显式指定 `--config`。DDS 文件模式沿用
 `examples/config/dds.json`；网卡模式默认自动选择，域 ID 由 `ZV_DDS_DOMAIN_ID` 设置，
 未设置时为 0。修改 DDS 配置后需重新启动程序。
 
 Python 示例使用带有导览绑定的 SDK 扩展，接受相同的命令行选项和退出码。默认读取同一份
 `examples/config/tour.json`，`--use_config` 也读取与 C++ 相同的 `examples/config/dds.json`。
-源码构建时可通过 `PYTHONPATH` 指向新构建的 SDK 扩展所在目录。
+可通过 `PYTHONPATH` 指定 SDK 扩展所在目录。
 
 ```bash
 # 在 SDK 发布包的根目录运行
@@ -154,7 +177,7 @@ python3 examples_py/tour/tour.py --use_config
 
 ```bash
 set -o pipefail
-./bin/tour --config=config/tour.json --use_config 2>&1 | tee tour.log
+./build/tour --config=config/tour.json --use_config 2>&1 | tee tour.log
 ```
 
 导航失败后的取消请求可能因当前已无导航任务而返回失败；

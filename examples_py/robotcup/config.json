@@ -1,0 +1,84 @@
+{
+  "topics": {
+    "instruction": "/robot/task/instruction",
+    "navigation_result": "/rpc/slam/response",
+    "detection_trigger": "/yolo_obb/object/detect",
+    "detection_result": "/yolo_obb/object/result"
+  },
+  "execute": false,
+  "rpc_timeout_s": 3,
+  "navigation_timeout_s": 120,
+  "action_timeout_s": 30,
+  "detection_timeout_s": 10,
+  "waypoints": {
+    "茶几": {
+      "scene_id": "REPLACE_WITH_SCENE_ID",
+      "navigation_model": "REPLACE_WITH_NAVIGATION_MODEL",
+      "x": 0.0, "y": 0.0, "yaw": 0.0
+    },
+    "饮品取用点": {
+      "scene_id": "REPLACE_WITH_SCENE_ID",
+      "navigation_model": "REPLACE_WITH_NAVIGATION_MODEL",
+      "x": 0.0, "y": 0.0, "yaw": 0.0
+    },
+    "工位一": {
+      "scene_id": "REPLACE_WITH_SCENE_ID",
+      "navigation_model": "REPLACE_WITH_NAVIGATION_MODEL",
+      "x": 0.0, "y": 0.0, "yaw": 0.0
+    },
+    "工位二": {
+      "scene_id": "REPLACE_WITH_SCENE_ID",
+      "navigation_model": "REPLACE_WITH_NAVIGATION_MODEL",
+      "x": 0.0, "y": 0.0, "yaw": 0.0
+    }
+  },
+  "rules": [
+    {
+      "match": {"action": ["organize", "整理"], "object": ["table", "茶几"], "location": null},
+      "steps": [
+        {"type": "navigate", "waypoint": "茶几"},
+        {"type": "model", "model": "REPLACE_WITH_ORGANIZE_MODEL"}
+      ]
+    },
+    {
+      "match": {"action": ["fetch", "拿"], "object": ["water", "水"], "location": null},
+      "steps": [
+        {"type": "navigate", "waypoint": "饮品取用点"},
+        {"type": "model", "model": "REPLACE_WITH_FETCH_WATER_MODEL"}
+      ]
+    },
+    {
+      "match": {"action": ["fetch", "拿"], "object": ["drink", "饮料"], "location": null},
+      "steps": [
+        {"type": "navigate", "waypoint": "饮品取用点"},
+        {"type": "model", "model": "REPLACE_WITH_FETCH_DRINK_MODEL"}
+      ]
+    },
+    {
+      "match": {"action": ["identify", "recognize", "识别"], "location": ["workstation_1", "工位一", "第一个工位"]},
+      "steps": [
+        {"type": "navigate", "waypoint": "工位一"},
+        {"type": "identify"}
+      ]
+    },
+    {
+      "match": {
+        "action": ["sort", "分拣"],
+        "object": ["identified_items", "识别出来的物品"],
+        "location": ["workstation_2", "工位二", "第二个工位"]
+      },
+      "steps": [
+        {"type": "navigate", "waypoint": "工位二"},
+        {"type": "sort"}
+      ]
+    },
+    {
+      "match": {"action": ["前往", "去"], "location": "茶几"},
+      "steps": [{"type": "navigate", "waypoint": "茶几"}]
+    }
+  ],
+  "sort_models": {
+    "water": {"model": "REPLACE_WITH_SORT_WATER_MODEL", "return_model": "REPLACE_WITH_NAVIGATION_MODEL"},
+    "drink": {"model": "REPLACE_WITH_SORT_DRINK_MODEL", "return_model": "REPLACE_WITH_NAVIGATION_MODEL"}
+  }
+}

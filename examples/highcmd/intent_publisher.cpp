@@ -18,12 +18,12 @@ int main(int argc, const char * const argv[])
                                         "linear_y_mps", "angular_z_radps", "count", "period_ms", "request_id"});
         if (options.help || argc == 1) {
             std::cout << "RobotIntent -> rt/robot/input/intent\n"
-                         "Options: [--use_config] [--network_interface=<iface>] \n"
+                         "选项： [--use_config] [--network_interface=<iface>] \n"
                          "  [--intent_type=status] [--command=ready] [--action=] [--source=sdk] [--priority=50]\n"
                          "  [--linear_x_mps=0] [--linear_y_mps=0] [--angular_z_radps=0]\n"
                          "  [--count=1] [--period_ms=50]\n"
-                         "  [--request_id=<new-id>] Send a single reliable event and report the Gateway ACK.\n"
-                         "count=0: publish until stopped; motion sends zero velocity on stop.\n";
+                         "  [--request_id=<新请求ID>] 发送一次可靠事件并显示 Gateway ACK。\n"
+                         "count=0 持续发布，停止移动发送时补发零速度。\n";
             return 0;
         }
         const auto value = [&](const std::string & key, const std::string & fallback) {

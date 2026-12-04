@@ -3,7 +3,6 @@
 # Resolve the packaged SDK when this example is run directly.
 import pathlib as _sdk_pathlib
 
-import argparse
 import math
 import sys
 import time
@@ -11,11 +10,13 @@ import time
 sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[1]))
 from example_runtime import load_sdk, stop_event, wait_for
 
+from dds_options import ChineseArgumentParser
+
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = ChineseArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--use-config", "--use_config", action="store_true",
-                        help="use examples_py/config/dds.json")
+                        help="使用 examples_py/config/dds.json")
     parser.add_argument("--actuate", action="store_true")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--absolute", dest="is_absolute", action="store_true",

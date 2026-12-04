@@ -10,7 +10,7 @@ int main(int argc, const char * const argv[])
     try {
         const auto options = example::ParseDdsArguments(argc, argv, {"topic"});
         if (options.help || argc == 1) {
-            std::cout << "Usage: ballSubscriber --topic=<DDS topic> [--use_config] [--network_interface=<iface>]\n";
+            std::cout << "用法：ballSubscriber --topic=<DDS话题> [--use_config] [--network_interface=<iface>]\n";
             return 0;
         }
         const auto & topic = example::RequireOption(options, "topic");

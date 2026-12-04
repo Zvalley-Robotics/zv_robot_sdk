@@ -1,4 +1,4 @@
 {
-  "domain_id": 10,
-  "dds_uri": "file://./cyclonedds_localhost.xml"
+  "domain_id": 100,
+  "dds_uri": "file://./cyclonedds_bridge_whitelist.xml"
 }

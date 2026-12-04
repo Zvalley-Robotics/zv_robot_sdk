@@ -26,16 +26,16 @@ int main(int argc, char ** argv)
                 continue;
             }
             if (arg == "--help") {
-                std::cout << "Usage: cameraPreview "
+                std::cout << "用法：cameraPreview "
                              "[--network_interface=eth0] [--use_config]\n"
                              "  "
                              "[--camera=head=rt/media/camera/head/color/"
                              "image_raw/compressed] ...\n"
                              "  [--output_dir=./frames] [--duration=0]\n"
-                             "Poll latest compressed frames; optionally save "
+                             "读取最新压缩图像帧，可保存为 "
                              "<camera>.jpg.\n"
-                             "Ctrl-C stops only these subscriptions. No "
-                             "camera/recording control.\n";
+                             "按 Ctrl+C 停止订阅。"
+                             "\n";
                 return 0;
             }
             const auto pos = arg.find('=');

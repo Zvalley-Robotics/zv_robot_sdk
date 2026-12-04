@@ -1,6 +1,5 @@
 """订阅 rt/robot/state；--json 按行输出完整状态，供 Web 工具读取。"""
 
-import argparse
 import json
 import pathlib
 import sys
@@ -10,12 +9,14 @@ from example_runtime import load_sdk, stop_event
 
 DDS_CONFIG_PATH = pathlib.Path(__file__).resolve().parents[1] / "config/dds.json"
 
+from dds_options import ChineseArgumentParser
+
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = ChineseArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--network_interface", default="")
     parser.add_argument("--use-config", "--use_config", action="store_true",
-                        help="use examples_py/config/dds.json; uses domain ID and network settings from the file")
+                        help="使用 examples_py/config/dds.json 中的域 ID 和网络设置")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     return args

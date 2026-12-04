@@ -3,7 +3,6 @@
 # Resolve the packaged SDK when this example is run directly.
 import pathlib as _sdk_pathlib
 
-import argparse
 import math
 import sys
 
@@ -25,11 +24,13 @@ CATALOG = (
     ("waist_motor_states", "腰部", "MotorStates_"),
 )
 
+from dds_options import ChineseArgumentParser
+
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = ChineseArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--use-config", "--use_config", action="store_true",
-                        help="use examples_py/config/dds.json")
+                        help="使用 examples_py/config/dds.json")
     parser.add_argument("--topics", default=None)
     parser.add_argument("--hz", default="1")
     args = parser.parse_args(argv)

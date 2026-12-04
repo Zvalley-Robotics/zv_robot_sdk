@@ -1,8 +1,6 @@
-"""Submit an audio_rk request and optionally watch playback status."""
+"""提交 audio_rk 播报请求并按需查看播放状态。"""
 
-import argparse
 import json
-import math
 from pathlib import Path
 import sys
 import time
@@ -13,24 +11,32 @@ from example_runtime import load_sdk, stop_event
 AUDIO_RK_RESPONSE_TOPIC = "rt/rpc/audio_rk/response"
 DDS_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config/dds.json"
 
+from dds_options import ChineseArgumentParser
+
+
+def parse_bool(value):
+    if value not in ("true", "false"):
+        raise ValueError("选项须为 true 或 false")
+    return value == "true"
+
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = ChineseArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--network-interface", "--network_interface", default="")
     parser.add_argument("--use-config", "--use_config", action="store_true")
     parser.add_argument("--kind", type=int, choices=(1, 2, 3), default=3,
                         help="1=提示音，2=音频文件，3=文本播报")
     parser.add_argument("--name", help="提示音 key、机器人端文件名或待播报文本")
     parser.add_argument("--priority", type=int, default=100, help="优先级，范围 0..255")
-    parser.add_argument("--interrupt", action="store_true", help="中断当前播报")
-    parser.add_argument("--watch-only", "--watch_only", action="store_true")
-    parser.add_argument("--duration", type=float, default=10.0)
-    parser.add_argument("--json", action="store_true", help="逐行输出 JSON 事件")
+    parser.add_argument("--interrupt", nargs="?", const=True, default=False, type=parse_bool, help="中断当前播报")
+    parser.add_argument("--watch-only", "--watch_only", nargs="?", const=True, default=False, type=parse_bool)
+    parser.add_argument("--duration", type=int, default=10, help="订阅时长，取 1～86400 秒")
+    parser.add_argument("--json", nargs="?", const=True, default=False, type=parse_bool, help="逐行输出 JSON 事件")
     args = parser.parse_args(argv)
     if not 0 <= args.priority <= 255:
         parser.error("priority must be between 0 and 255")
-    if not math.isfinite(args.duration) or args.duration <= 0:
-        parser.error("duration must be positive and finite")
+    if not 1 <= args.duration <= 86400:
+        parser.error("duration must be between 1 and 86400")
     if not args.watch_only and not args.name:
         parser.error("--name is required unless --watch-only is set")
     return args
@@ -75,8 +81,8 @@ def main(argv=None):
 
     try:
         if not args.watch_only:
-            if subscriber is not None:
-                stopped.wait(0.5)
+            if stopped.wait(0.5):
+                return 0
             client = zv.AudioRkClient()
             client.Init()
             ret, result = client.PublishRequest(args.kind, args.name, args.priority, args.interrupt)
@@ -88,7 +94,7 @@ def main(argv=None):
                     "rpc_code": ret,
                     "success": result.success,
                     "message": result.message,
-                }, ensure_ascii=False), file=output, flush=True)
+                }, ensure_ascii=False), flush=True)
             else:
                 print(
                     f"audio_rk request: rpc_code={ret}, success={result.success}, "

@@ -889,6 +889,49 @@ Navigation failure, communication errors, or a timeout end the tour; the program
 On an error or interruption, it attempts to cancel its own navigation and pause its own looping explanation action if it is still playing. For one-shot actions, it stops submitting further steps,
 while actions already triggered complete on their own. An NX synchronous playback request that has already been sent may continue waiting until completion or timeout. The program does not automatically shut down SLAM.
 
+#### Configurable Task Execution
+
+The `examples/robotcup/robotcup.cpp` example accepts `std_msgs/msg/String` messages on
+`/robot/task/instruction`. Each message carries JSON. The example matches each entry in
+`tasks` by `action`, `object`, and `location`, then executes navigation, vision detection,
+motion model switches, and grasp and place actions in sequence. It can announce completion.
+The workflow triggers vision detection when needed. `identify` records the objects to pick,
+and `sort` uses that list to grasp, place, and verify the result. The default detection trigger
+is `/yolo_obb/object/detect`, and the result topic is `/yolo_obb/object/result`.
+
+`examples/config/robotcup_home.json` starts the household scenario by navigating from the
+first waypoint to the second, then accepts pickup and delivery tasks.
+`examples/config/robotcup_industrial.json` starts by accepting a task, identifies objects
+at the first workstation, then calls the grasp and place skills by object class at the
+second workstation. Household tasks select the grasp class from the requested object and
+wait for the configured motion model to take effect. Place targets use end-effector coordinates.
+
+Table organization in the household scenario maps detected classes to bins, arms, and
+place positions through `table_sort.bins`. If the arm assigned to the bin returns `-1`,
+the other arm moves the object to a configured handoff position. The original arm then
+picks it up and places it in the bin.
+
+##### Grasp and Place Topics
+
+Directions are shown from the skill node's perspective. `{arm}` is `left` or `right`.
+
+| Direction | Topic | Message | Business Information |
+| --- | --- | --- | --- |
+| Subscribe | `/robocup/{arm}/grasp/target` | `std_msgs/String` | `data` carries the object type, such as `orange`, and triggers a grasp with the selected arm |
+| Publish | `/robocup/{arm}/grasp/result` | `std_msgs/Int32` | Grasp result for the selected arm. `0` means success, `-1` means unreachable, and `-2` means grasp failed. The publisher retains the latest result with transient-local durability |
+| Subscribe | `/robocup/{arm}/place/target` | `std_msgs/String` | `data` carries JSON with required `position: [x,y,z]` and optional `orientation: [qx,qy,qz,qw]`, `hold_sec`, and `frame_id` |
+| Publish | `/robocup/{arm}/place/result` | `std_msgs/Bool` | Place result for the selected arm |
+
+The skill node uses the arm selected by the topic to choose its inverse-kinematics service,
+end-effector frame, publishing slot, and compensation index. The right arm uses the existing
+calibrated waypoints. The left arm's approach waypoints are pending calibration. Requests
+currently report failure before arm motion starts. Supply calibrated left-arm waypoints to enable it.
+
+When `orientation` is omitted, the end-effector x axis points down, and yaw uses the bearing
+from the shoulder reference frame to the place target. `hold_sec` defaults to 0.5 seconds and
+sets how long the arm holds the target pose before releasing the object. Grasp and place
+run in sequence and continue after a success result from the selected arm.
+
 #### Map Management
 
 | Interface | Business Information |

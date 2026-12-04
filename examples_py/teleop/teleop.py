@@ -2,31 +2,45 @@
 import pathlib as _sdk_pathlib
 import sys as _sdk_sys
 _sdk_sys.path.insert(0, str(_sdk_pathlib.Path(__file__).resolve().parents[2] / "libs" / "python"))
+_sdk_sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[1]))
 
 DDS_CONFIG_PATH = _sdk_pathlib.Path(__file__).resolve().parents[1] / "config/dds.json"
 
-import argparse
 import math
 import json
 
 import zv_robot_sdk_python as zv
 
+from dds_options import ChineseArgumentParser
+
 
 def main():
-    parser = argparse.ArgumentParser(description="Teleop services via zv_api DDS-RPC")
-    parser.add_argument("command", choices=["ping", "start", "stop", "get-device-list", "switch-devices"])
-    parser.add_argument("--network-interface", default="")
+    parser = ChineseArgumentParser(description="通过 zv_api DDS-RPC 调用遥操服务", allow_abbrev=False)
+    commands = ("ping", "start", "stop", "get-device-list", "switch-devices")
+    parser.add_argument("command", nargs="?", choices=commands)
+    cpp_commands = parser.add_mutually_exclusive_group()
+    for command in commands:
+        cpp_commands.add_argument("--" + command.replace("-", "_"), dest="cpp_command",
+                                  action="store_const", const=command)
+    parser.add_argument("--network-interface", "--network_interface", default="")
     parser.add_argument("--use-config", "--use_config", action="store_true",
-                        help="use examples_py/config/dds.json; uses domain ID and network settings from the file")
+                        help="使用 examples_py/config/dds.json 中的域 ID 和网络设置")
     parser.add_argument("--timeout", type=float, default=30.0)
-    for name in ("source", "task-id", "device-id", "broker-host", "product-id",
-                 "peripheral-type", "arm-mode", "takeover-mode", "reserve"):
+    for name in ("source", "reserve"):
         parser.add_argument("--" + name, default="")
-    parser.add_argument("--broker-port", type=int, default=0)
-    parser.add_argument("--header-sec", type=int, default=0)
-    parser.add_argument("--header-nanosec", type=int, default=0)
-    parser.add_argument("--devices-info", default="[]", help="JSON array of device_type/device_id objects")
+    for name in ("task-id", "device-id", "broker-host", "product-id", "peripheral-type", "arm-mode", "takeover-mode"):
+        parser.add_argument("--" + name, "--" + name.replace("-", "_"), default="")
+    for name in ("broker-port", "header-sec", "header-nanosec"):
+        parser.add_argument("--" + name, "--" + name.replace("-", "_"), type=int, default=0)
+    parser.add_argument("--devices-info", "--devices_info", default="[]",
+                        help="包含 device_type 和 device_id 的 JSON 对象数组")
+    if len(_sdk_sys.argv) == 1:
+        parser.print_help()
+        return 0
     args = parser.parse_args()
+    if (args.command is None) == (args.cpp_command is None):
+        parser.error("请选择一个遥操命令")
+    args.command = args.command or args.cpp_command
     if args.command in ("start", "stop"):
         for name in ("source", "task_id"):
             if not getattr(args, name).strip():

@@ -56,8 +56,8 @@ int main(int argc, char ** argv)
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--help") {
-            std::cout << "Usage: batterySubscriber [--network_interface=eth0] [--use_config] [--json] "
-                         "[--period_ms=2000] (0: every message, max: 60000)\n";
+            std::cout << "用法：batterySubscriber [--network_interface=eth0] [--use_config] [--json] "
+                         "[--period_ms=2000] （0 表示每条消息，最大值为 60000）\n";
             return 0;
         }
         if (arg == "--json") json_output = true;

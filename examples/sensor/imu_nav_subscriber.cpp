@@ -58,7 +58,7 @@ int main(int argc, const char * const argv[])
 {
     const auto options = example::ParseDdsArguments(argc, argv);
     if (options.help) {
-        std::cout << "Options: [--use_config] [--network_interface=<iface>] " << std::endl;
+        std::cout << "用法：imuNavSubscriber [--use_config] [--network_interface=<iface>] " << std::endl;
         return 0;
     }
     // 2. 初始化 Channel 工厂，管理底层通信资源

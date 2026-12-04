@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <dds/dds.hpp>
 #include <zv/common/dds/dds_callback.hpp>
 
@@ -86,6 +88,9 @@ public:
 
     const ::dds::core::status::StatusMask & GetStatusMask() const { return mMask; }
 
+    // Local monotonic receive time in microseconds. Zero means no valid sample has arrived.
+    int64_t GetLastDataAvailableTime() const { return last_data_available_time_.load(std::memory_order_relaxed); }
+
 private:
     void on_data_available(::dds::sub::DataReader<MSG> & reader)
     {
@@ -100,6 +105,9 @@ private:
         for (iter = samples.begin(); iter < samples.end(); ++iter) {
             const MSG & m = iter->data();
             if (iter->info().valid()) {
+                const auto now = std::chrono::steady_clock::now().time_since_epoch();
+                last_data_available_time_.store(std::chrono::duration_cast<std::chrono::microseconds>(now).count(),
+                                                std::memory_order_relaxed);
                 mCallbackPtr->OnDataAvailable((const void *)&m);
             }
         }
@@ -109,6 +117,7 @@ private:
     dds::core::status::StatusMask mMask;
 
     DdsReaderCallbackPtr mCallbackPtr;
+    std::atomic<int64_t> last_data_available_time_{0};
 };
 
 template <typename MSG>

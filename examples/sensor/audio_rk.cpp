@@ -17,11 +17,11 @@ constexpr char kAudioRkResponseTopic[] = "rt/rpc/audio_rk/response";
 
 void PrintUsage()
 {
-    std::cout << "audioRk [--kind=1|2|3 --name=<value>] [--priority=0..255] [--interrupt=true|false]\n"
+    std::cout << "用法：audioRk [--kind=1|2|3 --name=<value>] [--priority=0..255] [--interrupt=true|false]\n"
                  "        [--watch_only=true] [--json=true] [--duration=<seconds>] [--network_interface=<iface>] [--use_config]\n\n"
-                 "kind: 1=tip key, 2=audio file, 3=text to speech.\n"
-                 "Example: audioRk --kind=3 --name=你好\n"
-                 "Watch status only: audioRk --watch_only=true --duration=60\n";
+                 "kind：1=提示音，2=音频文件，3=文本播报。\n"
+                 "示例：audioRk --kind=3 --name=你好\n"
+                 "仅订阅播报状态：audioRk --watch_only=true --duration=60\n";
 }
 
 void PrintStatus(const void * message, bool json_output)

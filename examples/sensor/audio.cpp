@@ -52,7 +52,7 @@ std::map<std::string, std::string> ParseArgs(int argc, const char * const argv[]
 
 void PrintUsage()
 {
-    std::cout << "Usage: audio [connection options] <command[=args]>\n\n"
+    std::cout << "用法：audio [连接参数] <命令[=参数]>\n\n"
               << "连接参数:\n"
               << "  --use_config                        使用 examples/config/dds.json\n"
               << "  --network_interface=<iface>      DDS 网卡，默认自动选择\n"

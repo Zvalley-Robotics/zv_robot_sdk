@@ -15,9 +15,9 @@ int main(int argc, const char * const argv[])
         const auto options =
             example::ParseDdsArguments(argc, argv, {"topic", "timeout_ms", "transient_local", "watch"});
         if (options.help) {
-            std::cout << "Usage: rlModelListSubscriber [--topic=<DDS topic>] [--timeout_ms=5000]\n"
+            std::cout << "用法：rlModelListSubscriber [--topic=<DDS话题>] [--timeout_ms=5000]\n"
                          " [--watch=1] [--transient_local=1] [--use_config] [--network_interface=<iface>]\n"
-                      << "Default DDS topic: " << MODEL_LIST_TOPIC << '\n';
+                      << "默认 DDS 话题： " << MODEL_LIST_TOPIC << '\n';
             return 0;
         }
         const std::string topic = options.values.count("topic")

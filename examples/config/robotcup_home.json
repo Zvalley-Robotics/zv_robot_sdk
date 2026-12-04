@@ -1,0 +1,56 @@
+{
+  "execute": false,
+  "receive_instruction": true,
+  "arm": "both",
+  "completion_voice": "家庭赛任务已完成",
+  "grasp_timeout_s": 60,
+  "place_timeout_s": 30,
+  "topics": {
+    "instruction": "/robot/task/instruction",
+    "navigation_result": "/rpc/slam/response"
+  },
+  "startup_tasks": [
+    {"action": "go", "location": "living room"}
+  ],
+  "waypoints": {
+    "客厅点位": {"scene_id": "xlc", "navigation_model": "t4_walk", "x": 0.0, "y": 0.0, "yaw": 0.0},
+    "茶几": {"scene_id": "xlc", "navigation_model": "t4_walk", "x": 0.0, "y": 0.0, "yaw": 0.0},
+    "饮品取用点": {"scene_id": "xlc", "navigation_model": "t4_walk", "x": 0.0, "y": 0.0, "yaw": 0.0}
+  },
+  "placements": {
+    "水交付点": {"position": null, "hold_sec": 0.5},
+    "茶几中转点": {"position": [0.45, 0.0, 0.02]}
+  },
+  "table_sort": {
+    "bins": {
+      "left": ["orange"],
+      "right": ["water", "drink"]
+    },
+    "handoff_placement": "茶几中转点"
+  },
+  "rules": [
+    {
+      "match": {"action": "go", "location": "living room"},
+      "steps": [{"type": "navigate", "waypoint": "客厅点位"}]
+    },
+    {
+      "match": {"action": ["organize"], "object": ["table"]},
+      "steps": [
+        {"type": "navigate", "waypoint": "茶几"},
+        {"type": "model", "model": "t4_balance"},
+        {"type": "organize_table"},
+        {"type": "model", "model": "t4_walk"}
+      ]
+    },
+    {
+      "match": {"action": ["fetch"], "object": ["water", "drink"], "location": [null]},
+      "steps": [
+        {"type": "navigate", "waypoint": "饮品取用点"},
+        {"type": "grasp", "object": "match", "model": "t4_balance", "arm": "right"},
+        {"type": "model", "model": "t4_walk"},
+        {"type": "navigate", "waypoint": "客厅点位"},
+        {"type": "place", "placement": "水交付点", "arm": "right"}
+      ]
+    }
+  ]
+}

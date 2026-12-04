@@ -10,7 +10,7 @@ import zv_robot_sdk_python as zv
 
 
 def main():
-    args = dds_options.parser(__doc__).parse_args()
+    args = dds_options.parser("订阅头部相机压缩图像并读取最新帧。").parse_args()
     dds_options.validate(args)
     # 1. 创建相机订阅器，并绑定相机名称与完整 DDS 话题
     subscriber = zv.CameraSubscriber()

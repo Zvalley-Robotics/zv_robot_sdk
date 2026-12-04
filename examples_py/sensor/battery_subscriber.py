@@ -1,6 +1,5 @@
 """订阅 /robot/battery/info（DDS: rt/robot/battery/info）。"""
 
-import argparse
 import json
 import pathlib
 import sys
@@ -20,9 +19,11 @@ BATTERY_FIELDS = (
     "limit_state", "limit_current", "soh", "pwm")
 DDS_CONFIG_PATH = pathlib.Path(__file__).resolve().parents[1] / "config/dds.json"
 
+from dds_options import ChineseArgumentParser
+
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = ChineseArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--network_interface", default="")
     parser.add_argument("--use_config", "--use-config", action="store_true")
     parser.add_argument("--json", action="store_true", help="逐行输出全部 40 个原始字段")

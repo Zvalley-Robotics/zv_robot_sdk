@@ -51,7 +51,7 @@ int main(int argc, char ** argv)
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--help") {
-            std::cout << "Usage: robotStateSubscriber [--network_interface=eth0] [--use_config] "
+            std::cout << "用法：robotStateSubscriber [--network_interface=eth0] [--use_config] "
                          "[--json]\n";
             return 0;
         }

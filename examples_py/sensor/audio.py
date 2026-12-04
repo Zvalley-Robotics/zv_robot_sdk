@@ -2,10 +2,10 @@
 import pathlib as _sdk_pathlib
 import sys as _sdk_sys
 _sdk_sys.path.insert(0, str(_sdk_pathlib.Path(__file__).resolve().parents[2] / "libs" / "python"))
+_sdk_sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[1]))
 
 DDS_CONFIG_PATH = _sdk_pathlib.Path(__file__).resolve().parents[1] / "config/dds.json"
 
-import argparse
 import math
 import pathlib
 import sys
@@ -13,35 +13,50 @@ import time
 
 import zv_robot_sdk_python as zv
 
+from dds_options import ChineseArgumentParser, split_cpp_command
 
-def parse_args():
-    parser = argparse.ArgumentParser(
-        description="ZV audio services and six-topic subscriber example"
+
+def parse_args(argv=None):
+    parser = ChineseArgumentParser(
+        description="SDK 音频服务与话题订阅示例", allow_abbrev=False
     )
-    parser.add_argument("--network-interface", default="")
+    parser.add_argument("--network-interface", "--network_interface", default="")
     parser.add_argument("--use-config", "--use_config", action="store_true",
-                        help="use examples_py/config/dds.json; uses domain ID and network settings from the file")
+                        help="使用 examples_py/config/dds.json 中的域 ID 和网络设置")
     parser.add_argument("--timeout", type=float, default=120.0)
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", required=True, title="子命令")
     commands.add_parser("ping")
 
     synthesize = commands.add_parser("synthesize")
     synthesize.add_argument("text")
-    synthesize.add_argument("--output-name", default="")
-    synthesize.add_argument("--speaker-id", type=int, default=-1)
+    synthesize.add_argument("--output-name", "--output_name", default="")
+    synthesize.add_argument("--speaker-id", "--speaker_id", type=int, default=-1)
     synthesize.add_argument("--speaker", default="")
 
     play_stream = commands.add_parser("play-stream")
     play_stream.add_argument(
-        "wav_file", type=pathlib.Path, help="WAV file on the SDK client host"
+        "wav_file", type=pathlib.Path, help="运行 SDK 的主机上的 WAV 文件"
     )
 
     play_file = commands.add_parser("play-file")
-    play_file.add_argument("file_path", help="WAV path on the robot/player host")
-    watch = commands.add_parser("watch", help="subscribe to audio bridge topics")
+    play_file.add_argument("file_path", help="机器人或播放器主机上的 WAV 路径")
+    watch = commands.add_parser("watch", help="订阅音频桥接话题")
     watch.add_argument("topic", choices=["all", "raw", "status", "result", "kws", "capture", "inference"])
     watch.add_argument("--duration", type=float, default=10.0)
-    return parser.parse_args()
+    argv = sys.argv[1:] if argv is None else argv
+    cpp_commands = {"--ping": "ping", "--synthesize": "synthesize", "--play_wav_stream": "play-stream",
+                    "--play_wav_file": "play-file", "--watch": "watch"}
+    options, cpp_command, payload = split_cpp_command(parser, argv, cpp_commands)
+    if cpp_command is not None:
+        command = cpp_commands[cpp_command]
+        per_command = {"synthesize": {"--output-name", "--output_name", "--speaker-id", "--speaker_id", "--speaker"},
+                       "watch": {"--duration"}}.get(command, set())
+        command_args = [option for option in options if option.partition("=")[0] in per_command]
+        options = [option for option in options if option.partition("=")[0] not in per_command]
+        argv = [*options, command, *command_args]
+        if command != "ping" or payload:
+            argv.extend(["--", payload])
+    return parser.parse_args(argv or ["--help"])
 
 
 def watch_topics(args):

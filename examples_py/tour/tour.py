@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the shared SDK tour workflow from Python."""
+"""从 Python 启动 SDK 导览。"""
 
 from pathlib import Path
 import sys

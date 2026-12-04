@@ -1,4 +1,4 @@
-"""Send one T4 dexterous-hand command and read its correlated state."""
+"""发送一帧 T4 灵巧手指令并读取关联反馈。"""
 
 import json
 from pathlib import Path
@@ -24,9 +24,9 @@ def main():
     parser.add_argument("--command_topic", required=True)
     parser.add_argument("--state_topic", required=True)
     parser.add_argument("--hand", required=True, choices=("Left", "Right"))
-    parser.add_argument("--positions", required=True, help="six comma-separated values in 0..1000")
-    parser.add_argument("--forces", required=True, help="six comma-separated int16 values")
-    parser.add_argument("--durations", required=True, help="six comma-separated uint16 values in milliseconds")
+    parser.add_argument("--positions", required=True, help="六个逗号分隔的位置值，范围 0～1000")
+    parser.add_argument("--forces", required=True, help="六个逗号分隔的 int16 力或电流目标")
+    parser.add_argument("--durations", required=True, help="六个逗号分隔的 uint16 时长，单位为毫秒")
     args = parser.parse_args()
     if not args.command_topic or not args.state_topic or args.command_topic == args.state_topic:
         parser.error("provide distinct nonempty command and state DDS topics")

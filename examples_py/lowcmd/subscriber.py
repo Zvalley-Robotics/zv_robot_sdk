@@ -39,7 +39,7 @@ def Handler(joint_state_msg: zv.JointStates_):
 
 
 def main():
-    args = dds_options.parser(__doc__).parse_args()
+    args = dds_options.parser("订阅关节状态并输出关节反馈。").parse_args()
     dds_options.init(zv, args)
     subscriber = zv.ChannelSubscriber_JointStates_(LOW_STATE_TOPIC)
     subscriber.InitChannel(Handler, LOW_STATE_QUEUE_LEN, LOW_STATE_RELIABLE)

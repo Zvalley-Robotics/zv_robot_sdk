@@ -79,15 +79,15 @@ int main(int argc, char const * argv[])
     }
 
     if (argc == 1 || args.count("help") != 0) {
-        std::cout << "Usage: auth [--network_interface=<iface>] [--use_config] "
-                     "[--timeout=<seconds>] <command>\n\n"
-                  << "Commands:\n"
-                  << "  --request_access[=<type>]        Request raw access metadata\n"
-                  << "  --request_file_access            Request parsed file access and "
-                     "revoke it\n"
-                  << "  --download=\"<remote> <local>\"  Request access, download, then "
-                     "revoke it\n\n"
-                  << "Examples:\n"
+        std::cout << "用法：auth [--network_interface=<iface>] [--use_config] "
+                     "[--timeout=<秒>] <命令>\n\n"
+                  << "命令：\n"
+                  << "  --request_access[=<type>]        请求原始访问凭据\n"
+                  << "  --request_file_access            获取文件访问凭据并"
+                     "撤销授权\n"
+                  << "  --download=\"<远端路径> <本地路径>\"  获取访问凭据并下载，随后"
+                     "撤销授权\n\n"
+                  << "示例：\n"
                   << "  auth --request_access=file\n"
                   << "  auth --network_interface=eth0 --request_file_access\n"
                   << "  auth --download=\"/files/maps/map.yaml ./map.yaml\"\n";

@@ -11,7 +11,7 @@ from example_runtime import load_sdk, stop_event
 
 
 def main():
-    parser = dds_options.parser("Publish RobotIntent on rt/robot/input/intent")
+    parser = dds_options.parser("向 rt/robot/input/intent 发布 RobotIntent")
     parser.add_argument("--source", default="sdk")
     parser.add_argument("--priority", type=int, default=50)
     parser.add_argument("--intent_type", default="status")
@@ -20,9 +20,9 @@ def main():
     parser.add_argument("--linear_x_mps", type=float, default=0)
     parser.add_argument("--linear_y_mps", type=float, default=0)
     parser.add_argument("--angular_z_radps", type=float, default=0)
-    parser.add_argument("--count", type=int, default=1, help="0 publishes until stopped")
+    parser.add_argument("--count", type=int, default=1, help="0 表示持续发布，直到手动停止")
     parser.add_argument("--period_ms", type=int, default=50)
-    parser.add_argument("--request_id", help="Unique ID for a single reliable event with Gateway ACK")
+    parser.add_argument("--request_id", help="单次可靠事件的唯一请求 ID，用于关联 Gateway ACK")
     if len(sys.argv) == 1:
         parser.print_help()
         return 0

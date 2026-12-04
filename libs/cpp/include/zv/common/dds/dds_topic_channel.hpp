@@ -83,11 +83,7 @@ public:
 
     int64_t GetLastDataAvailableTime() const
     {
-        if (reader_) {
-            return reader_->GetLastDataAvailableTime();
-        }
-
-        return 0;
+        return listener_ ? listener_->GetLastDataAvailableTime() : 0;
     }
 
 private:

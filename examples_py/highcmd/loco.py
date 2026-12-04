@@ -29,7 +29,7 @@ def handle_signal(signum, frame):
     keep_running = False
 
 
-HELP_TEXT = """Usage: loco [--network_interface=<iface>] [--use_config] <command[=args]>
+HELP_TEXT = """用法：loco [--network_interface=<网卡>] [--use_config] <命令[=参数]>
 
 查询命令:
   --robot_state                    查询机器人当前运动状态、模型

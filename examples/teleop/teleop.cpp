@@ -55,18 +55,18 @@ int main(int argc, char ** argv)
             args.at(arg.substr(2, pos - 2)) = arg.substr(pos + 1);
         }
         if (argc == 1 || command == "help") {
-            std::cout << "Usage: teleop "
+            std::cout << "用法：teleop "
                          "--start|--stop|--ping|--get_device_list|--switch_devices "
-                         "[--use_config] [--name=value ...]\n"
-                      << "Options: network_interface, timeout, source, "
+                         "[--use_config] [--参数名=参数值 ...]\n"
+                      << "选项：network_interface, timeout, source, "
                          "task_id,\n"
                       << "device_id, broker_host, broker_port, product_id, "
                          "peripheral_type, arm_mode,\n"
                       << "takeover_mode, header_sec, header_nanosec, "
-                         "reserve, devices_info (JSON array)\n"
-                      << "Start/stop require: --source, --task_id.\n"
-                      << "trace_id is generated automatically for every call.\n"
-                      << "See docs/teleop_interface.md for all service examples.\n";
+                         "reserve, devices_info （JSON 数组）\n"
+                      << "开始或停止遥操必须指定 --source 和 --task_id。\n"
+                      << "每次调用自动生成 trace_id。\n"
+                      << "完整服务示例见 docs/teleop_interface.md。\n";
             return 0;
         }
         if (command.empty())

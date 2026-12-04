@@ -1,0 +1,402 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <optional>
+#include <regex>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+#include <zv/third_party/nlohmann_json/json.hpp>
+
+namespace robotcup
+{
+using Json = nlohmann::json;
+using Keyword = std::optional<std::string>;
+inline constexpr std::array TaskFields{"action", "object", "location"};
+inline constexpr size_t MaxMessageSize = 65536;
+inline constexpr size_t MaxTasks = 32;
+
+inline std::string Text(const Json & json, const std::string & field)
+{
+    if (!json.is_string()) throw std::runtime_error(field + " 必须为非空字符串");
+    const auto & value = json.get_ref<const std::string &>();
+    const auto start = value.find_first_not_of(" \t\r\n\f\v");
+    if (start == std::string::npos) throw std::runtime_error(field + " 必须为非空字符串");
+    return value.substr(start, value.find_last_not_of(" \t\r\n\f\v") - start + 1);
+}
+
+inline std::string Normalize(const Json & json, const std::string & field)
+{
+    auto value = Text(json, field);
+    for (auto & c : value) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return value;
+}
+
+inline std::string DdsTopic(const Json & value)
+{
+    static const std::regex pattern("(rt)?(/[A-Za-z0-9_]+)+");
+    const auto topic = Text(value, "topic");
+    if (!std::regex_match(topic, pattern)) throw std::runtime_error("无效话题：" + topic);
+    return topic.front() == '/' ? "rt" + topic : topic;
+}
+
+inline std::string Arm(const Json & value)
+{
+    const auto arm = Text(value, "arm");
+    if (arm != "left" && arm != "right") throw std::runtime_error("arm 必须为 left 或 right");
+    return arm;
+}
+
+
+inline double Number(const Json & value, const std::string & field, double limit)
+{
+    if (value.is_number()) {
+        const auto number = value.get<double>();
+        if (std::isfinite(number) && std::abs(number) <= limit) return number;
+    }
+    throw std::runtime_error(field + " 数值超出范围");
+}
+
+inline double Timeout(const Json & root, const char * field, double fallback, double limit)
+{
+    const auto seconds = Number(root.value(field, Json(fallback)), field, limit);
+    if (seconds <= 0) throw std::runtime_error(std::string(field) + " 必须大于 0");
+    return seconds;
+}
+
+struct Waypoint
+{
+    std::string scene, navigation_model;
+    double x, y, yaw;
+};
+
+struct Step
+{
+    std::string kind, target, return_model;
+    std::string grasp_model, arm;
+};
+
+struct Rule
+{
+    std::map<std::string, std::set<Keyword>> match;
+    std::vector<Step> steps;
+};
+
+struct SortSkill
+{
+    std::string placement, arm;
+};
+
+struct TableSort
+{
+    std::map<std::string, std::string> arm_by_object;
+    std::string handoff_placement;
+};
+
+struct Config
+{
+    std::string instruction, navigation_result, completion_voice;
+    bool receive_instruction, execute;
+    double rpc_timeout, navigation_timeout, action_timeout, detection_timeout;
+    double grasp_timeout, place_timeout;
+    std::map<std::string, Waypoint> waypoints;
+    std::map<std::string, Json> placements;
+    std::map<std::string, SortSkill> sort_skills;
+    std::map<std::string, Step> sort_models;
+    std::optional<TableSort> table_sort;
+    std::vector<Rule> rules;
+    std::vector<Step> startup_steps;
+    bool needs_navigation = false;
+};
+
+struct Plan
+{
+    Json event_id;
+    std::vector<Step> steps;
+};
+
+inline void ValidateOrder(const std::vector<Step> & steps, bool has_inventory)
+{
+    for (const auto & step : steps) {
+        if (step.kind == "identify") has_inventory = true;
+        if (step.kind == "sort") {
+            if (!has_inventory) throw std::runtime_error("没有待拣清单，请先执行 identify");
+            has_inventory = false;
+        }
+    }
+}
+
+inline std::optional<Plan> Resolve(const Json & payload, const Config & config)
+{
+    if (!payload.is_object()) throw std::runtime_error("任务指令必须为 JSON 对象");
+    const bool envelope = payload.contains("event_type");
+    if (envelope && payload.at("event_type") != "task_command") return std::nullopt;
+    Plan plan;
+    if (envelope || payload.contains("event_id")) {
+        plan.event_id = Text(payload.at("event_id"), "event_id");
+        if (plan.event_id.get_ref<const std::string &>().size() > 128)
+            throw std::runtime_error("event_id 超过 128 字节");
+    }
+    const auto & tasks = (envelope ? payload.at("instruct") : payload).at("tasks");
+    if (!tasks.is_array() || tasks.empty() || tasks.size() > MaxTasks)
+        throw std::runtime_error("tasks 必须包含 1 至 32 个任务");
+    for (const auto & task : tasks) {
+        if (!task.is_object()) throw std::runtime_error("任务必须为 JSON 对象");
+        std::map<std::string, Keyword> fields;
+        for (const auto * field : TaskFields) {
+            const auto value = task.value(field, Json(nullptr));
+            fields[field] = value.is_null() && std::string_view(field) != "action" ?
+                Keyword{} : Keyword{Normalize(value, field)};
+        }
+        const Rule * best = nullptr;
+        for (const auto & rule : config.rules) {
+            const auto matches = std::all_of(rule.match.begin(), rule.match.end(),
+                [&](const auto & filter) { return filter.second.count(fields.at(filter.first)) != 0; });
+            if (matches && (!best || rule.match.size() > best->match.size())) best = &rule;
+        }
+        if (!best) throw std::runtime_error("任务无匹配规则：" + task.dump());
+        for (auto step : best->steps) {
+            if (step.kind == "grasp" && step.target == "match") {
+                const auto & object = fields.at("object");
+                if (!object) throw std::runtime_error("抓取步骤需要指令提供 object：" + task.dump());
+                step.target = *object;
+            }
+            if (config.execute) {
+                const auto require_position = [&](const std::string & name) {
+                    if (config.placements.at(name).at("position").is_null())
+                        throw std::runtime_error(name + ".position 必须填写三维坐标 [x, y, z]");
+                };
+                if (step.kind == "place") require_position(step.target);
+                if (step.kind == "organize_table") require_position(config.table_sort->handoff_placement);
+                if (step.kind == "sort") {
+                    for (const auto & entry : config.sort_skills) require_position(entry.second.placement);
+                }
+            }
+            plan.steps.push_back(std::move(step));
+        }
+    }
+    return plan;
+}
+
+inline std::string SiteValue(const Json & json, const std::string & field, bool execute)
+{
+    const auto value = Text(json, field);
+    if (execute && value.rfind("REPLACE_WITH_", 0) == 0)
+        throw std::runtime_error(field + " 必须填写现场值后才能执行");
+    return value;
+}
+
+inline Step ModelStep(const Json & spec, bool execute, bool require_return)
+{
+    const auto model = SiteValue(spec.at("model"), "model", execute);
+    const auto return_model = require_return || spec.contains("return_model") ?
+        SiteValue(spec.at("return_model"), "return_model", execute) : std::string{};
+    if (model == return_model) throw std::runtime_error("model 与 return_model 必须不同");
+    return {"model", model, return_model};
+}
+
+inline std::string Placement(const Config & config, const Json & value)
+{
+    const auto name = Text(value, "placement");
+    if (!config.placements.count(name)) throw std::runtime_error("未知放置点：" + name);
+    return name;
+}
+
+inline TableSort ReadTableSort(const Config & config, const Json & spec)
+{
+    TableSort table;
+    table.handoff_placement = Placement(config, spec.at("handoff_placement"));
+    const auto & bins = spec.at("bins");
+    if (!bins.is_object() || bins.size() != 2 || !bins.contains("left") || !bins.contains("right"))
+        throw std::runtime_error("table_sort.bins 必须包含 left 和 right");
+    for (const auto & [arm, objects] : bins.items()) {
+        if (!objects.is_array()) throw std::runtime_error(arm + " 的物品类别必须是数组");
+        for (const auto & object : objects) {
+            if (!table.arm_by_object.emplace(Normalize(object, "类别"), arm).second)
+                throw std::runtime_error("物品类别重复配置：" + object.dump());
+        }
+    }
+    return table;
+}
+
+inline Json PlacePayload(const Json & spec, const std::string & name)
+{
+    if (!spec.is_object()) throw std::runtime_error(name + " 必须为对象");
+    for (const auto & entry : spec.items()) {
+        const auto & field = entry.key();
+        if (field != "position" && field != "orientation" && field != "hold_sec" && field != "frame_id")
+            throw std::runtime_error(name + " 的放置字段无效：" + field);
+    }
+    const auto & position = spec.at("position");
+    auto result = Json{{"position", nullptr}};
+    if (position.is_array() && position.size() == 3) {
+        result["position"] = Json::array();
+        for (const auto & coordinate : position)
+            result["position"].push_back(Number(coordinate, name + ".position", 1e6));
+    } else if (!position.is_null()) {
+        throw std::runtime_error(name + ".position 必须填写三维坐标 [x, y, z]");
+    }
+    if (spec.contains("orientation")) {
+        const auto & orientation = spec.at("orientation");
+        if (!orientation.is_array() || orientation.size() != 4)
+            throw std::runtime_error(name + ".orientation 必须为四元数 [qx, qy, qz, qw]");
+        auto values = Json::array();
+        bool nonzero = false;
+        for (const auto & component : orientation) {
+            const auto value = Number(component, name + ".orientation", 1.0);
+            values.push_back(value);
+            nonzero = nonzero || value != 0;
+        }
+        if (!nonzero) throw std::runtime_error(name + ".orientation 不能全为零");
+        result["orientation"] = std::move(values);
+    }
+    if (spec.contains("hold_sec")) {
+        const auto duration = Number(spec.at("hold_sec"), name + ".hold_sec", std::numeric_limits<double>::max());
+        if (duration < 0) throw std::runtime_error(name + ".hold_sec 不能为负");
+        result["hold_sec"] = duration;
+    }
+    if (spec.contains("frame_id")) result["frame_id"] = Text(spec.at("frame_id"), name + ".frame_id");
+    return result;
+}
+
+inline Config LoadConfig(const std::string & path)
+{
+    std::ifstream input(path);
+    if (!input) throw std::runtime_error("无法读取任务配置：" + path);
+    const auto root = Json::parse(input);
+    Config config{};
+    config.receive_instruction = root.value("receive_instruction", true);
+    config.execute = root.value("execute", false);
+    const auto default_arm = Text(root.value("arm", Json("right")), "arm");
+    if (default_arm != "both") Arm(default_arm);
+    if (root.contains("completion_voice") && !root.at("completion_voice").is_null())
+        config.completion_voice = Text(root.at("completion_voice"), "completion_voice");
+    config.rpc_timeout = Timeout(root, "rpc_timeout_s", 3, 30);
+    config.navigation_timeout = Timeout(root, "navigation_timeout_s", 120, 3600);
+    config.action_timeout = Timeout(root, "action_timeout_s", 30, 600);
+    config.detection_timeout = Timeout(root, "detection_timeout_s", 10, 60);
+    config.grasp_timeout = Timeout(root, "grasp_timeout_s", 60, 900);
+    config.place_timeout = Timeout(root, "place_timeout_s", 30, 900);
+
+    const auto topics = root.value("topics", Json::object());
+    if (!topics.is_object()) throw std::runtime_error("topics 必须为对象");
+    if (config.receive_instruction || topics.contains("instruction"))
+        config.instruction = DdsTopic(topics.at("instruction"));
+    config.navigation_result = DdsTopic(topics.value("navigation_result", Json("/rpc/slam/response")));
+    if (config.instruction == config.navigation_result)
+        throw std::runtime_error("指令和导航结果话题须互不相同");
+
+    const auto points = root.value("waypoints", Json::object());
+    if (!points.is_object()) throw std::runtime_error("waypoints 必须为对象");
+    for (const auto & [name, spec] : points.items()) {
+        config.waypoints.emplace(name, Waypoint{
+            SiteValue(spec.at("scene_id"), name + ".scene_id", config.execute),
+            SiteValue(spec.at("navigation_model"), name + ".navigation_model", config.execute),
+            Number(spec.at("x"), name + ".x", 1e6), Number(spec.at("y"), name + ".y", 1e6),
+            Number(spec.at("yaw"), name + ".yaw", 3.14159265358979323846)});
+    }
+
+    const auto placements = root.value("placements", Json::object());
+    if (!placements.is_object()) throw std::runtime_error("placements 必须为对象");
+    for (const auto & [name, spec] : placements.items()) {
+        config.placements.emplace(name, PlacePayload(spec, name));
+    }
+    if (root.contains("table_sort")) config.table_sort = ReadTableSort(config, root.at("table_sort"));
+
+    bool needs_sort = false;
+    const auto & rules = root.at("rules");
+    if (!rules.is_array() || rules.empty()) throw std::runtime_error("至少需要一条匹配规则");
+    for (const auto & entry : rules) {
+        Rule rule;
+        const auto & filters = entry.at("match");
+        if (!filters.is_object() || !filters.contains("action"))
+            throw std::runtime_error("match 必须包含 action");
+        for (const auto & [field, value] : filters.items()) {
+            if (std::find(TaskFields.begin(), TaskFields.end(), std::string_view(field)) == TaskFields.end())
+                throw std::runtime_error("未知匹配字段：" + field);
+            const auto aliases = value.is_array() ? value : Json::array({value});
+            if (aliases.empty()) throw std::runtime_error("关键词不能为空：" + field);
+            for (const auto & alias : aliases)
+                rule.match[field].insert(alias.is_null() && field != "action" ?
+                    Keyword{} : Keyword{Normalize(alias, field)});
+        }
+        for (const auto & other : config.rules) {
+            if (other.match.size() != rule.match.size()) continue;
+            const auto overlaps = std::all_of(rule.match.begin(), rule.match.end(), [&](const auto & field) {
+                const auto same = other.match.find(field.first);
+                return same == other.match.end() || std::any_of(field.second.begin(), field.second.end(),
+                    [&](const auto & alias) { return same->second.count(alias) != 0; });
+            });
+            if (overlaps) throw std::runtime_error("匹配规则有歧义：" + filters.dump());
+        }
+        const auto & steps = entry.at("steps");
+        if (!steps.is_array() || steps.empty()) throw std::runtime_error("匹配规则至少需要一个步骤");
+        for (const auto & spec : steps) {
+            const auto kind = Text(spec.at("type"), "type");
+            if (kind == "navigate" && spec.size() == 2) {
+                const auto name = Text(spec.at("waypoint"), "waypoint");
+                if (!config.waypoints.count(name)) throw std::runtime_error("未知点位：" + name);
+                rule.steps.push_back({kind, name, {}});
+                config.needs_navigation = true;
+            } else if (kind == "model" && spec.size() == (spec.contains("return_model") ? 3 : 2)) {
+                rule.steps.push_back(ModelStep(spec, config.execute, false));
+            } else if (kind == "grasp" && spec.size() == 2u + spec.contains("model") + spec.contains("arm")) {
+                const auto arm = Arm(spec.value("arm", Json(default_arm)));
+                const auto object = SiteValue(spec.at("object"), "object", config.execute);
+                const auto model = spec.contains("model") ? SiteValue(spec.at("model"), "grasp.model", config.execute) :
+                    std::string{};
+                rule.steps.push_back({kind, object, {}, model, arm});
+            } else if (kind == "place" && spec.size() == 2u + spec.contains("arm")) {
+                const auto arm = Arm(spec.value("arm", Json(default_arm)));
+                rule.steps.push_back({kind, Placement(config, spec.at("placement")), {}, {}, arm});
+            } else if (kind == "organize_table" && spec.size() == 1) {
+                if (!config.table_sort) throw std::runtime_error("organize_table 需要 table_sort 配置");
+                rule.steps.push_back({kind, {}, {}});
+            } else if ((kind == "detect" || kind == "identify" || kind == "sort") && spec.size() == 1) {
+                rule.steps.push_back({kind, {}, {}});
+                if (kind == "sort") needs_sort = true;
+            } else {
+                throw std::runtime_error("无效步骤：" + spec.dump());
+            }
+        }
+        config.rules.push_back(std::move(rule));
+    }
+
+    const auto sort_models = root.value("sort_models", Json::object());
+    if (!sort_models.is_object()) throw std::runtime_error("sort_models 必须为对象");
+    for (const auto & [name, spec] : sort_models.items()) {
+        if (!config.sort_models.emplace(Normalize(name, "类别"), ModelStep(spec, config.execute, true)).second)
+            throw std::runtime_error("检测类别重复：" + name);
+    }
+    const auto sort_skills = root.value("sort_skills", Json::object());
+    if (!sort_skills.is_object()) throw std::runtime_error("sort_skills 必须为对象");
+    for (const auto & [name, spec] : sort_skills.items()) {
+        // 旧配置可保留 object，抓取对象由视觉检测结果的 name 决定。
+        if (!spec.is_object() || !spec.contains("placement") ||
+            spec.size() != 1u + spec.contains("arm") + spec.contains("object"))
+            throw std::runtime_error("需要 placement 和可选 arm：" + name);
+        const SortSkill skill{Placement(config, spec.at("placement")), Arm(spec.value("arm", Json(default_arm)))};
+        if (!config.sort_skills.emplace(Normalize(name, "类别"), skill).second)
+            throw std::runtime_error("检测类别重复：" + name);
+    }
+    if (!config.sort_skills.empty() && !config.sort_models.empty())
+        throw std::runtime_error("sort_skills 和 sort_models 不能同时配置");
+    if (needs_sort && config.sort_skills.empty() && config.sort_models.empty())
+        throw std::runtime_error("sort 步骤需要配置 sort_skills 或 sort_models");
+    if (!config.receive_instruction || root.contains("startup_tasks")) {
+        config.startup_steps = Resolve(Json{{"tasks", root.at("startup_tasks")}}, config)->steps;
+        ValidateOrder(config.startup_steps, false);
+    }
+    return config;
+}
+}  // namespace robotcup

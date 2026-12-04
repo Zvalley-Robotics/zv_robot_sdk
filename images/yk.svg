@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="840" viewBox="0 0 800 840" role="img" aria-labelledby="title description">
   <title id="title">status 状态切换示意图</title>
-  <desc id="description">INIT 通过 ready 进入 READY，再通过 walk 进入 RL_ACTIVE；READY 和 RL_ACTIVE 可通过 damp 进入 DAMP，DAMP 通过 reinit 返回 INIT。此图为四个主要状态的简化示意。</desc>
+  <desc id="description">IDLE 通过 ready 进入 READY，再通过 walk 进入 RL_ACTIVE；READY 和 RL_ACTIVE 可通过 damp 进入 DAMP，DAMP 通过 reinit 返回 IDLE。此图为四个主要状态的简化示意。</desc>
   <defs>
     <marker id="arrow" markerWidth="16" markerHeight="14" refX="14" refY="7" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M 0 0 L 16 7 L 0 14 L 4 7 Z" fill="#5b5b5b"/>
@@ -28,7 +28,7 @@
 
   <g aria-label="初始化">
     <circle class="node" cx="220" cy="120" r="84"/>
-    <text class="state" x="220" y="131">INIT</text>
+    <text class="state" x="220" y="131">IDLE</text>
   </g>
   <g aria-label="就绪">
     <circle class="node" cx="620" cy="420" r="84"/>

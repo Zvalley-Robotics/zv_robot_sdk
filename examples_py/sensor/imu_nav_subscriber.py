@@ -49,7 +49,7 @@ def Handler(nav_msg: zv.NavAll_):
 
 
 def main():
-    args = dds_options.parser(__doc__).parse_args()
+    args = dds_options.parser("订阅 IMU 组合导航数据。").parse_args()
     dds_options.init(zv, args)
     subscriber = zv.ChannelSubscriber_NavAll_(NAV_ALL_TOPIC)
     subscriber.InitChannel(Handler, NAV_ALL_QUEUE_LEN, NAV_ALL_RELIABLE)

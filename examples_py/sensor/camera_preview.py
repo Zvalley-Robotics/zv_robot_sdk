@@ -1,28 +1,30 @@
-"""Subscribe to compressed camera topics; no GUI/ROS/OpenCV dependency."""
+"""订阅压缩相机图像，可保存最新帧。"""
 
 # Resolve the packaged SDK when this example is run directly.
 import pathlib as _sdk_pathlib
 import sys as _sdk_sys
 _sdk_sys.path.insert(0, str(_sdk_pathlib.Path(__file__).resolve().parents[2] / "libs" / "python"))
+_sdk_sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[1]))
 
 DDS_CONFIG_PATH = _sdk_pathlib.Path(__file__).resolve().parents[1] / "config/dds.json"
 
-import argparse
 import math
 from pathlib import Path
 import re
 import signal
 import time
 
+from dds_options import ChineseArgumentParser
+
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ChineseArgumentParser(description=__doc__)
     parser.add_argument("--network-interface", "--network_interface", default="")
     parser.add_argument("--use-config", "--use_config", action="store_true",
-                        help="use examples_py/config/dds.json; uses domain ID and network settings from the file")
+                        help="使用 examples_py/config/dds.json 中的域 ID 和网络设置")
     parser.add_argument("--camera", action="append", default=[], metavar="NAME=DDS_TOPIC")
-    parser.add_argument("--output-dir", type=Path, help="save the latest <camera>.jpg")
-    parser.add_argument("--duration", type=float, default=0, help="seconds; 0 runs until Ctrl-C")
+    parser.add_argument("--output-dir", "--output_dir", type=Path, help="保存最新的 <相机名>.jpg")
+    parser.add_argument("--duration", type=float, default=0, help="订阅时长，单位为秒。0 表示一直运行至 Ctrl+C")
     args = parser.parse_args()
     if not math.isfinite(args.duration) or args.duration < 0:
         parser.error("duration must be a finite nonnegative number")

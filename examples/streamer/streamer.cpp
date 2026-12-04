@@ -98,8 +98,8 @@ int main(int argc, char const * argv[])
     }
 
     if (argc == 1 || args.count("help")) {
-        std::cout << "Usage: streamer [--network_interface=<iface>] [--use_config] "
-                     "[--trro_config_file=<path>] <command[=args]>\n"
+        std::cout << "用法：streamer [--network_interface=<iface>] [--use_config] "
+                     "[--trro_config_file=<path>] <命令[=参数]>\n"
                   << "\n"
                   << "查询命令:\n"
                   << "  --ping                                  检查 DDS 连接与服务端 API 版本\n"
@@ -107,8 +107,8 @@ int main(int argc, char const * argv[])
                   << "视频命令:\n"
                   << "  --start_stream=\"<camera...> <mode>\"    开启视频流\n"
                   << "  --stop_stream=\"<camera...> <mode>\"     关闭视频流\n"
-                  << "                                            mode: local|remote|both\n"
-                  << "                                            camera: head|chest|left|right\n"
+                  << "                                            模式：local|remote|both\n"
+                  << "                                            相机：head|chest|left|right\n"
                   << "\n"
                   << "音频命令:\n"
                   << "  --start_audio                            请求开启 TRRO 音频流\n"

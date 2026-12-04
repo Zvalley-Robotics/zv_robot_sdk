@@ -1,4 +1,4 @@
-"""Subscribe to the T4 ball detection topic."""
+"""订阅 T4 球检测话题。"""
 
 from pathlib import Path
 import sys
@@ -17,7 +17,7 @@ def print_detection(ball):
 
 def main():
     parser = dds_options.parser(__doc__)
-    parser.add_argument("--topic", required=True, help="native DDS topic from the robot configuration")
+    parser.add_argument("--topic", required=True, help="机器人配置中的 DDS 话题")
     args = parser.parse_args()
     if not args.topic:
         parser.error("--topic cannot be empty")

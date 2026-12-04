@@ -4,45 +4,47 @@
 import pathlib as _sdk_pathlib
 import sys as _sdk_sys
 _sdk_sys.path.insert(0, str(_sdk_pathlib.Path(__file__).resolve().parents[2] / "libs" / "python"))
+_sdk_sys.path.append(str(_sdk_pathlib.Path(__file__).resolve().parents[1]))
 
 DDS_CONFIG_PATH = _sdk_pathlib.Path(__file__).resolve().parents[1] / "config/dds.json"
 
-import argparse
 import json
 import pathlib
 import sys
 
 import zv_robot_sdk_python as zv
 
+from dds_options import ChineseArgumentParser
+
 
 def parse_args():
-    parser = argparse.ArgumentParser(
-        description="ZV data collection client example", allow_abbrev=False
+    parser = ChineseArgumentParser(
+        description="SDK 数据采集示例", allow_abbrev=False
     )
     parser.add_argument("--network_interface", default="lo", metavar="IFACE")
     parser.add_argument("--use-config", "--use_config", action="store_true",
-                        help="use examples_py/config/dds.json; uses domain ID and network settings from the file")
+                        help="使用 examples_py/config/dds.json 中的域 ID 和网络设置")
     commands = parser.add_mutually_exclusive_group(required=True)
-    commands.add_argument("--read", metavar="MCAP", help="read a local MCAP file offline")
+    commands.add_argument("--read", metavar="MCAP", help="离线读取本地 MCAP 文件")
     parser.add_argument("--read_after_download", action="store_true")
-    commands.add_argument("--start", action="store_true", help="start recording")
+    commands.add_argument("--start", action="store_true", help="开始录制")
     commands.add_argument(
         "--stop", nargs="?", const="", metavar="LOCAL_DIR",
-        help="stop recording and download MCAP + metadata.yaml into a recording subdirectory (default root: current directory)",
+        help="停止录制并下载 MCAP 和 metadata.yaml 到录制子目录，默认根目录为当前目录",
     )
     commands.add_argument(
-        "--get_topics", action="store_true", help="print configured recording topics"
+        "--get_topics", action="store_true", help="显示配置中的录制话题"
     )
     commands.add_argument(
         "--set_topics", metavar="T1,T2,...",
-        help="modify recording topics; an empty value clears the list in replace mode",
+        help="修改录制话题，replace 模式下留空会清空列表",
     )
     parser.add_argument(
         "--mode", choices=("replace", "add", "remove"),
-        help="how to apply --set_topics (default: replace)",
+        help="设置话题的应用方式，默认 replace",
     )
     parser.add_argument(
-        "--persist", action="store_true", help="write the topic list to the config file"
+        "--persist", action="store_true", help="将录制话题写回配置文件"
     )
     if len(sys.argv) == 1:
         parser.print_help()

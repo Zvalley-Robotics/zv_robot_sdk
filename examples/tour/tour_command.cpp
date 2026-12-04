@@ -56,7 +56,7 @@ int tour::RunCommand(int argc, const char * const argv[], const std::string & co
         // 与其他示例一致：--use_config 和指定网卡二选一，不新增域 ID 参数。
         const auto args = example::ParseDdsArguments(argc, argv, {"config", "check"});
         if (args.help) {
-            std::cout << "Usage: tour [--use_config | --network_interface=<iface>]\n"
+            std::cout << "用法：tour [--use_config | --network_interface=<iface>]\n"
                          "            [--config=<tour.json>] [--check=true]\n"
                          "--check=true 只检查和显示导览配置，不初始化 DDS、不控制机器人\n";
             return 0;

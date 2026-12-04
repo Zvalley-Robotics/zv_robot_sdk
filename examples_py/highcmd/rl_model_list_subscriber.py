@@ -1,4 +1,4 @@
-"""Read the full RL model catalog for the current robot platform."""
+"""订阅当前机器人平台的完整 RL 模型清单。"""
 
 import json
 from pathlib import Path
@@ -15,7 +15,7 @@ MODEL_LIST_TOPIC = "rt/robot/rl_manager/models"
 
 def main():
     parser = dds_options.parser(__doc__)
-    parser.add_argument("--topic", default=MODEL_LIST_TOPIC, help="native DDS topic (default: %(default)s)")
+    parser.add_argument("--topic", default=MODEL_LIST_TOPIC, help="DDS 话题，默认 %(default)s")
     parser.add_argument("--timeout_ms", type=int, default=5000)
     parser.add_argument("--transient_local", type=int, choices=(0, 1), default=0)
     parser.add_argument("--watch", type=int, choices=(0, 1), default=0)
