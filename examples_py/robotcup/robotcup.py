@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import unicodedata
+from uuid import uuid4
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 import dds_options
@@ -22,6 +23,14 @@ POSE_NAV_API = 1806
 RPC_RESPONSE_TIMEOUT = 3104
 MAX_MESSAGE_SIZE = 65536
 MAX_TASKS = 32
+DEFAULT_RESULT_VOICE = {
+    "detect_success": "识别到{objects}",
+    "detect_empty": "未识别到物品",
+    "detect_failed": "物品检测失败",
+    "grasp_success": "抓取成功：{object}",
+    "grasp_failed": "抓取失败：{object}",
+    "grasp_skipped": "抓取未执行，请只识别一件物品",
+}
 
 
 def text(value, name):
@@ -68,12 +77,35 @@ class Waypoint:
 
 
 @dataclass(frozen=True)
+class Velocity:
+    seconds: float = 0.0
+    vx: float = 0.0
+    vy: float = 0.0
+    vyaw: float = 0.0
+
+
+def read_velocity(spec, label):
+    seconds = number(spec["seconds"], f"{label}.seconds", 60)
+    if seconds <= 0:
+        raise ValueError(f"{label}.seconds must be positive")
+    return Velocity(seconds,
+                    number(spec.get("vx", 0), f"{label}.vx", 0.6),
+                    number(spec.get("vy", 0), f"{label}.vy", 0.6),
+                    number(spec.get("vyaw", 0), f"{label}.vyaw", 1.0))
+
+
+@dataclass(frozen=True)
 class Step:
     kind: str
     target: str = ""
     return_model: str | None = None
     grasp_model: str | None = None
     arm: str | None = None
+    seconds: float = 0.0
+    velocity: Velocity = field(default_factory=Velocity)
+    retry_moves: tuple[Velocity, ...] = ()
+    retry_settle_seconds: float = 0.0
+    grasp_identified: bool = False
 
 
 @dataclass(frozen=True)
@@ -125,21 +157,37 @@ class Config:
     table_sort: TableSort | None
     receive_instruction: bool
     completion_voice: str | None
+    intent_reliable_topic: str
+    intent_ack_topic: str
+    cmd_vel_topic: str
+    result_voice: dict[str, str] = field(default_factory=dict)
+    hand_dispatch_mode: str = "cancel_then_send"
     startup_steps: tuple[Step, ...] = ()
 
+    def uses_step(self, kind):
+        return any(step.kind == kind for rule in self.rules for step in rule.steps)
+
     @property
-    def needs_navigation(self):
-        return any(step.kind == "navigate" for rule in self.rules for step in rule.steps)
+    def needs_cmd_vel(self):
+        return any(step.kind == "cmd_vel" or step.retry_moves for rule in self.rules for step in rule.steps)
 
 def place_payload(spec, name):
-    if not isinstance(spec, dict) or set(spec) - {"position", "orientation", "hold_sec", "frame_id"}:
-        raise ValueError(f"{name} placement fields must be position, orientation, hold_sec or frame_id")
-    position = spec["position"]
-    if isinstance(position, list) and len(position) == 3:
-        position = [number(coordinate, f"{name}.position", 1e6) for coordinate in position]
-    elif position is not None:
-        raise ValueError(f"{name}.position requires three coordinates [x, y, z]")
-    payload = {"position": position}
+    if not isinstance(spec, dict) or set(spec) - {"position", "orientation", "hold_sec", "frame_id", "use_default"}:
+        raise ValueError(f"{name} has invalid placement fields")
+    use_default = spec.get("use_default", False)
+    if type(use_default) is not bool:
+        raise ValueError(f"{name}.use_default must be true or false")
+    if use_default:
+        if spec.keys() & {"position", "orientation", "frame_id"}:
+            raise ValueError(f"{name}.use_default cannot be combined with pose fields")
+        payload = {"use_default": True}
+    else:
+        position = spec["position"]
+        if isinstance(position, list) and len(position) == 3:
+            position = [number(coordinate, f"{name}.position", 1e6) for coordinate in position]
+        elif position is not None:
+            raise ValueError(f"{name}.position requires three coordinates [x, y, z]")
+        payload = {"position": position}
     if "orientation" in spec:
         orientation = spec["orientation"]
         if not isinstance(orientation, list) or len(orientation) != 4:
@@ -158,6 +206,32 @@ def place_payload(spec, name):
     return payload
 
 
+def load_result_voice(spec):
+    if isinstance(spec, bool):
+        return DEFAULT_RESULT_VOICE.copy() if spec else {}
+    if not isinstance(spec, dict):
+        raise ValueError("result_voice must be a boolean or an object")
+    detect_enabled = spec.get("detect_enabled", True)
+    grasp_enabled = spec.get("grasp_enabled", True)
+    if not isinstance(detect_enabled, bool):
+        raise ValueError("result_voice.detect_enabled must be a boolean")
+    if not isinstance(grasp_enabled, bool):
+        raise ValueError("result_voice.grasp_enabled must be a boolean")
+    messages = {}
+    for key, value in spec.items():
+        if key in ("detect_enabled", "grasp_enabled"):
+            continue
+        name = f"result_voice.{key}"
+        if key not in DEFAULT_RESULT_VOICE:
+            raise ValueError(f"unknown announcement: {name}")
+        if value is not None:
+            message = text(value, name)
+            enabled = detect_enabled if key.startswith("detect_") else grasp_enabled
+            if enabled:
+                messages[key] = message
+    return messages
+
+
 def load_config(path):
     root = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(root, dict):
@@ -174,6 +248,10 @@ def load_config(path):
     voice = root.get("completion_voice")
     if voice is not None:
         voice = text(voice, "completion_voice")
+    result_voice = load_result_voice(root.get("result_voice", False))
+    dispatch_mode = root.get("hand_dispatch_mode", "cancel_then_send")
+    if dispatch_mode not in ("cancel_then_send", "force_direct"):
+        raise ValueError("hand_dispatch_mode must be cancel_then_send or force_direct")
 
     def site_value(value, name):
         value = text(value, name)
@@ -188,6 +266,11 @@ def load_config(path):
     result = dds_topic(topics.get("navigation_result", "/rpc/slam/response"))
     if instruction == result:
         raise ValueError("instruction and navigation result topics must be distinct")
+    intent_reliable = dds_topic(topics.get("intent_reliable", "/robot/input/intent_reliable"))
+    intent_ack = dds_topic(topics.get("intent_ack", "/robot/input/intent_ack"))
+    if intent_reliable == intent_ack:
+        raise ValueError("reliable intent request and ACK topics must be distinct")
+    cmd_vel = dds_topic(topics.get("cmd_vel", "/cmd_vel"))
 
     waypoints = {}
     for name, spec in root.get("waypoints", {}).items():
@@ -224,8 +307,9 @@ def load_config(path):
 
     def grasp_step(spec):
         model = site_value(spec["model"], "grasp.model") if "model" in spec else None
-        return Step("grasp", site_value(spec["object"], "object"), grasp_model=model,
-                    arm=arm_name(spec.get("arm", default_arm)))
+        target = site_value(spec["object"], "object")
+        return Step("grasp", target, grasp_model=model, arm=arm_name(spec.get("arm", default_arm)),
+                    grasp_identified=target == "identified")
 
     rules = []
     for entry in root["rules"]:
@@ -252,6 +336,35 @@ def load_config(path):
                 if target not in waypoints:
                     raise ValueError(f"unknown waypoint: {target}")
                 steps.append(Step(kind, target))
+            elif kind == "wait" and spec.keys() == {"type", "seconds"}:
+                seconds = number(spec["seconds"], "wait.seconds", 3600)
+                if seconds < 0:
+                    raise ValueError("wait.seconds must be nonnegative")
+                steps.append(Step(kind, seconds=seconds))
+            elif kind == "cmd_vel" and {"type", "seconds"} <= spec.keys() <= {"type", "seconds", "vx", "vy", "vyaw"}:
+                steps.append(Step(kind, velocity=read_velocity(spec, "cmd_vel")))
+            elif kind == "identify" and spec.keys() == {"type", "retry_on_empty"}:
+                retry = spec["retry_on_empty"]
+                label = "identify.retry_on_empty"
+                if not isinstance(retry, dict) or not {"moves"} <= retry.keys() <= {"moves", "settle_seconds"}:
+                    raise ValueError(f"{label} requires moves and optional settle_seconds")
+                moves = retry["moves"]
+                if not isinstance(moves, list) or not moves:
+                    raise ValueError(f"{label}.moves must be a nonempty array")
+                settle = number(retry.get("settle_seconds", 0.5), f"{label}.settle_seconds", 3600)
+                if settle < 0:
+                    raise ValueError(f"{label}.settle_seconds must be nonnegative")
+                if any(not isinstance(move, dict) or move.keys() != {"vy", "seconds"} for move in moves):
+                    raise ValueError(f"{label} moves require vy and seconds")
+                steps.append(Step(kind, retry_moves=tuple(read_velocity(move, f"{label}.moves") for move in moves),
+                                  retry_settle_seconds=settle))
+            elif kind == "nav_mode" and spec.keys() == {"type", "mode"}:
+                mode = text(spec["mode"], "nav_mode.mode")
+                if mode not in ("manual", "auto", "follow"):
+                    raise ValueError("nav_mode.mode must be manual, auto or follow")
+                steps.append(Step(kind, mode))
+            elif kind == "finish_loop" and spec.keys() == {"type"}:
+                steps.append(Step(kind))
             elif kind == "model" and spec.keys() <= {"type", "model", "return_model"}:
                 model = site_value(spec["model"], "model")
                 return_model = site_value(spec["return_model"], "return_model") if "return_model" in spec else None
@@ -267,7 +380,7 @@ def load_config(path):
                     raise ValueError("organize_table requires table_sort")
                 steps.append(Step(kind))
             else:
-                raise ValueError("invalid step: use navigate, model, detect, identify, grasp, place, sort or organize_table")
+                raise ValueError(f"invalid step: {json.dumps(spec, ensure_ascii=False)}")
         if not steps:
             raise ValueError("a rule requires one or more steps")
         rules.append(Rule(match, tuple(steps)))
@@ -306,7 +419,8 @@ def load_config(path):
         timeouts.append(value)
     config = Config(instruction, result, execute,
                     *timeouts, waypoints, placements, tuple(rules), sort_models,
-                    sort_skills, table_sort, receive_instruction, voice)
+                    sort_skills, table_sort, receive_instruction, voice, intent_reliable, intent_ack, cmd_vel,
+                    result_voice=result_voice, hand_dispatch_mode=dispatch_mode)
     if "startup_tasks" in root or not receive_instruction:
         _, steps = resolve_tasks({"tasks": root["startup_tasks"]}, config)
         validate_order(steps, False)
@@ -363,7 +477,10 @@ def validate_step_placements(step, config):
     else:
         return
     for name in names:
-        if config.placements[name]["position"] is None:
+        target = config.placements[name]
+        if step.kind != "organize_table" and target.get("use_default", False):
+            continue
+        if target.get("position") is None:
             raise ValueError(f"{name}.position requires three coordinates [x, y, z]")
 
 
@@ -371,7 +488,7 @@ def validate_order(steps, has_inventory):
     for step in steps:
         if step.kind == "identify":
             has_inventory = True
-        elif step.kind == "sort":
+        elif step.kind == "sort" or step.grasp_identified:
             if not has_inventory:
                 raise ValueError("no sorting inventory; execute identify first")
             has_inventory = False
@@ -392,11 +509,19 @@ class RobotActions:
         self.loco.SetTimeout(config.rpc_timeout)
         self.slam = None
         self.results = None
+        self.reliable_intent = None
+        self.unconfirmed_finish_loop = None
+        self.cmd_vel_publisher = None
         self.hand = sdk.HandSkillClient()
         self._results = OrderedDict()
         self._lock = threading.Lock()
         try:
-            if config.needs_navigation:
+            if config.uses_step("finish_loop"):
+                self.reliable_intent = sdk.ReliableIntentClient(config.intent_reliable_topic, config.intent_ack_topic)
+            if config.needs_cmd_vel:
+                self.cmd_vel_publisher = sdk.ChannelPublisher_Twist_(config.cmd_vel_topic)
+                self.cmd_vel_publisher.InitChannel()
+            if config.uses_step("navigate"):
                 self.slam = sdk.SlamClient()
                 self.slam.Init()
                 self.slam.SetTimeout(config.rpc_timeout)
@@ -410,6 +535,10 @@ class RobotActions:
         if self.results is not None:
             self.results.CloseChannel()
             self.results = None
+        if self.cmd_vel_publisher is not None:
+            self.cmd_vel_publisher.CloseChannel()
+            self.cmd_vel_publisher = None
+        self.reliable_intent = None
 
     def _request_grasp(self, object_type, arm):
         if self.stopped.is_set():
@@ -418,7 +547,7 @@ class RobotActions:
             raise ValueError("stop is reserved for skill cancellation")
         timeout = self.config.grasp_timeout
         self._prepare_skill_rpc(timeout)
-        return self.hand.Grasp(arm, object_type, timeout)
+        return self.hand.Grasp(arm, object_type, timeout, self.config.hand_dispatch_mode)
 
     def grasp(self, object_type, arm, model=None):
         if model is not None and self._robot_model() != model:
@@ -435,7 +564,7 @@ class RobotActions:
             raise RuntimeError("stopped")
         timeout = self.config.place_timeout
         self._prepare_skill_rpc(timeout)
-        code, data = self.hand.Place(arm, target, timeout)
+        code, data = self.hand.Place(arm, target, timeout, self.config.hand_dispatch_mode)
         if code != SKILL_SUCCESS:
             raise RuntimeError(f"place {arm} failed: {code} {data}")
 
@@ -632,19 +761,109 @@ class RobotActions:
             self._wait(lambda: self._robot_model() == return_model,
                        self.config.action_timeout, f"return to model {return_model}")
 
+    def nav_mode(self, mode):
+        if self.stopped.is_set():
+            raise RuntimeError("stopped")
+        code = self.loco.SetConfig("nav", mode)
+        if code != 0:
+            raise RuntimeError(f"SetConfig(nav, {mode}) failed: {code} {self.loco.GetLastErrorMessage()}")
+
+    def finish_loop(self, event_id):
+        if self.stopped.is_set():
+            raise RuntimeError("stopped")
+        if self.unconfirmed_finish_loop is not None:
+            raise RuntimeError(f"previous FinishLoop ACK is unconfirmed: request_id={self.unconfirmed_finish_loop}")
+
+        intent = self.sdk.RobotIntent_()
+        intent.source_ = "teleop"
+        intent.priority_ = 50
+        intent.intent_type_ = "model"
+        intent.command_ = "finish_loop"
+        header = intent.header_
+        stamp = header.stamp_
+        stamp.sec_, stamp.nanosec_ = divmod(time.time_ns(), 1_000_000_000)
+        header.stamp_ = stamp
+        intent.header_ = header
+
+        request = self.sdk.RobotIntentRequest_()
+        request_id = f"robotcup-{uuid4()}"
+        request.request_id_ = request_id
+        request.intent_ = intent
+        self.unconfirmed_finish_loop = request_id
+        ack = self.reliable_intent.Send(request, timeout_ms=math.ceil(self.config.rpc_timeout * 1000))
+        if ack is None:
+            raise RuntimeError(f"FinishLoop ACK timed out, stepping state unconfirmed: request_id={request_id}")
+
+        status = ack.status_
+        emit("finish_loop_ack", event_id=event_id, request_id=request_id, ack_status=status, detail=ack.detail_)
+        constants = self.sdk.RobotIntentAck_Constants
+        if status in (constants.STATUS_RECEIVED_, constants.STATUS_DUPLICATE_):
+            self.unconfirmed_finish_loop = None
+            return
+        if status == constants.STATUS_REJECTED_:
+            self.unconfirmed_finish_loop = None
+        raise RuntimeError(f"FinishLoop ACK rejected: request_id={request_id}, {ack.detail_}")
+
+    def cmd_vel(self, velocity):
+        publisher = self.cmd_vel_publisher
+        self._wait(lambda: publisher.GetMatchedSubscriberCount() > 0, self.config.rpc_timeout,
+                   self.config.cmd_vel_topic)
+
+        target = self.sdk.Twist_()
+        linear = self.sdk.Vector3_()
+        linear.x_, linear.y_ = velocity.vx, velocity.vy
+        target.linear_ = linear
+        angular = self.sdk.Vector3_()
+        angular.z_ = velocity.vyaw
+        target.angular_ = angular
+        zero = self.sdk.Twist_()
+        deadline = time.monotonic() + velocity.seconds
+        try:
+            while not self.stopped.is_set():
+                publisher.Write(target)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self.stopped.wait(min(0.1, remaining)) or time.monotonic() >= deadline:
+                    break
+        except BaseException:
+            try:
+                publisher.Write(zero)
+            except Exception as error:
+                emit("cmd_vel_stop_failed", error=str(error))
+            raise
+        publisher.Write(zero)
+        if self.stopped.is_set():
+            raise RuntimeError("stopped")
+
     def announce(self, event_id):
-        if self.config.completion_voice is None or self.stopped.is_set():
+        self._speak(event_id, self.config.completion_voice, "completion_voice")
+
+    def speak_result(self, event_id, key, placeholder="", names=""):
+        message = self.config.result_voice.get(key)
+        if message is not None:
+            if placeholder:
+                message = message.replace(placeholder, names)
+            self._speak(event_id, message, "result_voice")
+
+    def speak_detection_result(self, event_id, objects):
+        if not objects:
+            self.speak_result(event_id, "detect_empty")
+        elif "detect_success" in self.config.result_voice:
+            names = "、".join(item.name for item in objects)
+            self.speak_result(event_id, "detect_success", "{objects}", names)
+
+    def _speak(self, event_id, text, status):
+        if not text or self.stopped.is_set():
             return
         try:
             audio = self.sdk.AudioRkClient()
             audio.Init()
             audio.SetTimeout(self.config.rpc_timeout)
-            code, result = audio.PublishRequest(3, self.config.completion_voice, 100, False)
+            code, result = audio.PublishRequest(3, text, 100, False)
             if code != 0 or not result.success:
                 raise RuntimeError(f"audio_rk request failed: {code} {result.message}")
-            emit("completion_voice_accepted", event_id=event_id)
-        except (RuntimeError, ValueError) as error:
-            emit("completion_voice_failed", event_id=event_id, error=str(error))
+            emit(f"{status}_accepted", event_id=event_id)
+        except Exception as error:
+            emit(f"{status}_failed", event_id=event_id, error=str(error))
 
 
 def emit(status, **fields):
@@ -659,17 +878,46 @@ def run_plan(steps, event_id, actions, stopped, inventory, *, announce=True):
         fields = dict(event_id=event_id, index=index, type=step.kind, target=step.target)
         if step.arm is not None:
             fields["arm"] = step.arm
+        if step.kind == "wait":
+            fields["seconds"] = step.seconds
+        if step.retry_moves:
+            fields["retry_count"] = len(step.retry_moves)
+        if step.kind == "cmd_vel":
+            velocity = step.velocity
+            fields.update(seconds=velocity.seconds, vx=velocity.vx, vy=velocity.vy, vyaw=velocity.vyaw)
         emit("step", **fields)
         if actions is None:
-            if step.kind in ("identify", "sort"):
+            if step.kind in ("identify", "sort") or step.grasp_identified:
                 inventory.ready = step.kind == "identify"
             continue
-        if step.kind == "navigate":
+        if step.kind == "wait":
+            if stopped.wait(step.seconds):
+                raise RuntimeError("stopped")
+        elif step.kind == "cmd_vel":
+            actions.cmd_vel(step.velocity)
+        elif step.kind == "nav_mode":
+            actions.nav_mode(step.target)
+        elif step.kind == "finish_loop":
+            actions.finish_loop(event_id)
+        elif step.kind == "navigate":
             actions.navigate(step.target)
         elif step.kind == "model":
             actions.model(step.target, step.return_model)
         elif step.kind == "grasp":
-            actions.grasp(step.target, step.arm, step.grasp_model)
+            if step.grasp_identified and (not inventory.ready or len(inventory.remaining) != 1):
+                actions.speak_result(event_id, "grasp_skipped")
+                raise RuntimeError(f"identified grasp requires exactly one object, found {len(inventory.remaining)}")
+            target = inventory.remaining[0].name if step.grasp_identified else step.target
+            if step.grasp_identified:
+                emit("grasp_identified", event_id=event_id, object=target, arm=step.arm)
+            try:
+                actions.grasp(target, step.arm, step.grasp_model)
+            except Exception:
+                actions.speak_result(event_id, "grasp_failed", "{object}", target)
+                raise
+            actions.speak_result(event_id, "grasp_success", "{object}", target)
+            if step.grasp_identified:
+                inventory.clear()
         elif step.kind == "place":
             actions.place(step.target, step.arm)
         elif step.kind == "organize_table":
@@ -677,9 +925,26 @@ def run_plan(steps, event_id, actions, stopped, inventory, *, announce=True):
         elif step.kind in ("detect", "identify"):
             if step.kind == "identify":
                 inventory.clear()
-            detections = actions.detect()
+
+            def detect():
+                try:
+                    return actions.detect()
+                except Exception:
+                    actions.speak_result(event_id, "detect_failed")
+                    raise
+
+            detections = detect()
+            for attempt, move in enumerate(step.retry_moves, start=2):
+                if detections:
+                    break
+                emit("identify_retry", event_id=event_id, attempt=attempt, vy=move.vy, seconds=move.seconds)
+                actions.cmd_vel(move)
+                if stopped.wait(step.retry_settle_seconds):
+                    raise RuntimeError("stopped")
+                detections = detect()
             emit("detected", event_id=event_id,
                  objects=[dict(name=o.name, child_frame_id=o.child_frame_id) for o in detections])
+            actions.speak_detection_result(event_id, detections)
             if not detections:
                 raise RuntimeError("no objects detected")
             if step.kind == "identify":
@@ -767,6 +1032,7 @@ def main():
     parser.add_argument("--config", type=Path, default=default, help="指定家庭赛或工业赛配置，默认使用家庭赛")
     parser.add_argument("--check", action="store_true", help="校验任务配置后退出")
     args = parser.parse_args()
+    stopped = None
     try:
         config = load_config(args.config)
         if args.check:
@@ -782,7 +1048,7 @@ def main():
         return 0
     except (ValueError, KeyError, TypeError, AttributeError, OSError, ImportError, RuntimeError) as error:
         emit("startup_failed", error=str(error))
-        return 1
+        return 130 if stopped is not None and stopped.is_set() else 1
 
 
 if __name__ == "__main__":

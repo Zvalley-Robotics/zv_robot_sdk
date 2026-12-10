@@ -145,15 +145,22 @@ int RunSkill(const example::DdsArguments & args, const std::string & command, co
 
     std::string data;
     const auto arm = hand == "Left" ? "left" : "right";
+    const auto mode = Option(args, "dispatch_mode", "cancel_then_send");
+    if (mode != "cancel_then_send" && mode != "force_direct")
+        throw std::invalid_argument("--dispatch_mode 须为 cancel_then_send 或 force_direct");
     int32_t code;
     if (command == "grasp") {
-        code = client.Grasp(arm, example::RequireOption(args, "object"), timeout, data);
+        code = client.Grasp(arm, example::RequireOption(args, "object"), timeout, data, mode);
     } else if (command == "place") {
-        code = client.Place(arm, Json::parse(example::RequireOption(args, "place_target")), timeout, data);
+        code = client.Place(arm, Json::parse(example::RequireOption(args, "place_target")), timeout, data, mode);
     } else if (command == "set_positions_rpc") {
-        const auto positions = ParseArray<int, 6>(example::RequireOption(args, "positions"),
-            [](const auto & field) { return example::ParseInteger(field, 0, 1000); });
-        code = client.SetPositions(arm, positions, data);
+        if (args.values.count("preset")) {
+            code = client.SetPreset(arm, example::RequireOption(args, "preset"), data);
+        } else {
+            const auto positions = ParseArray<int, 6>(example::RequireOption(args, "positions"),
+                [](const auto & field) { return example::ParseInteger(field, 0, 1000); });
+            code = client.SetPositions(arm, positions, data);
+        }
     } else {
         code = client.Detect(timeout, data);
     }
@@ -174,8 +181,8 @@ int main(int argc, const char * const argv[])
     try {
         const auto args = example::ParseDdsArguments(
             argc, argv,
-            {"command", "hand", "positions", "position", "orientation", "frame", "object", "place_target",
-             "target_frame", "source_frame",
+            {"command", "hand", "positions", "preset", "position", "orientation", "frame", "object", "place_target",
+             "target_frame", "source_frame", "dispatch_mode",
              "timeout_ms", "max_age_ms", "count", "period_ms"});
         if (args.help || argc == 1) {
             std::cout
@@ -184,10 +191,12 @@ int main(int argc, const char * const argv[])
                    "  state 查询实测位置 [--hand=Left|Right] [--count=1 （0 表示持续输出）] [--period_ms=200] [--max_age_ms=1000]\n"
                    "  monitor_positions 订阅指令目标 [--hand=Left|Right] [--count=1 （0 表示持续输出）] [--period_ms=200]\n"
                    "  set_positions 发送位置目标 --hand=Left|Right --positions=p1,p2,p3,p4,p5,p6   (0..1000)\n"
-                   "  set_positions_rpc 通过 RPC 发送一次位置目标，参数同 set_positions\n"
+                   "  set_positions_rpc 通过 RPC 发送一次位置目标 --hand=Left|Right --positions=... 或 --preset=手型\n"
+                   "  手型：file_open、five_close、three_open、three_close\n"
                    "  ik 求解手臂逆运动学 --hand=Left|Right --position=x,y,z --orientation=qx,qy,qz,qw [--frame=torso_link]\n"
                    "  detect 触发一次物品检测并返回结果\n"
                    "  grasp 抓取指定类别 --hand=Left|Right --object=orange\n"
+                   "  抓放发送方式 --dispatch_mode=cancel_then_send（默认）|force_direct（强制直发）\n"
                    "  place 放置 --hand=Left|Right --place_target='{\"use_default\":true}'，或传 position、四元数、hold_sec\n"
                    "  tf 查询坐标变换 --target_frame=torso_link --source_frame=camera_real_link [--max_age_ms=1000]\n"
                    "  超时：抓取 60000ms、放置 30000ms、检测 5000ms，其他 3000ms，可用 --timeout_ms 覆盖\n"
@@ -195,6 +204,11 @@ int main(int argc, const char * const argv[])
             return 0;
         }
         const auto & command = example::RequireOption(args, "command");
+        const auto preset_count = args.values.count("preset");
+        if (preset_count && command != "set_positions_rpc")
+            throw std::invalid_argument("--preset 仅适用于 set_positions_rpc");
+        if (command == "set_positions_rpc" && preset_count == args.values.count("positions"))
+            throw std::invalid_argument("--preset 和 --positions 必须且只能指定一个");
         const auto hand = Option(args, "hand", "");
         if (!hand.empty() && hand != "Left" && hand != "Right") throw std::invalid_argument("Use --hand=Left|Right");
         if ((command == "ik" || command == "set_positions" || command == "set_positions_rpc" ||

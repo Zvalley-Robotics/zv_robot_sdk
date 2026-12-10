@@ -80,10 +80,29 @@ struct Waypoint
     double x, y, yaw;
 };
 
+struct Velocity
+{
+    double seconds = 0, vx = 0, vy = 0, vyaw = 0;
+};
+
+inline Velocity ReadVelocity(const Json & spec, const std::string & field)
+{
+    const auto seconds = Number(spec.at("seconds"), field + ".seconds", 60);
+    if (seconds <= 0) throw std::runtime_error(field + ".seconds 必须大于 0");
+    return {seconds, Number(spec.value("vx", Json(0)), field + ".vx", 0.6),
+        Number(spec.value("vy", Json(0)), field + ".vy", 0.6),
+        Number(spec.value("vyaw", Json(0)), field + ".vyaw", 1.0)};
+}
+
 struct Step
 {
     std::string kind, target, return_model;
     std::string grasp_model, arm;
+    double wait_seconds = 0;
+    Velocity velocity;
+    std::vector<Velocity> retry_moves;
+    double retry_settle_seconds = 0;
+    bool grasp_identified = false;
 };
 
 struct Rule
@@ -106,7 +125,11 @@ struct TableSort
 struct Config
 {
     std::string instruction, navigation_result, completion_voice;
+    std::string intent_reliable, intent_ack;
+    std::string cmd_vel_topic;
+    std::string hand_dispatch_mode;
     bool receive_instruction, execute;
+    std::map<std::string, std::string> result_voice;
     double rpc_timeout, navigation_timeout, action_timeout, detection_timeout;
     double grasp_timeout, place_timeout;
     std::map<std::string, Waypoint> waypoints;
@@ -117,6 +140,8 @@ struct Config
     std::vector<Rule> rules;
     std::vector<Step> startup_steps;
     bool needs_navigation = false;
+    bool needs_finish_loop = false;
+    bool needs_cmd_vel = false;
 };
 
 struct Plan
@@ -129,7 +154,7 @@ inline void ValidateOrder(const std::vector<Step> & steps, bool has_inventory)
 {
     for (const auto & step : steps) {
         if (step.kind == "identify") has_inventory = true;
-        if (step.kind == "sort") {
+        if (step.kind == "sort" || step.grasp_identified) {
             if (!has_inventory) throw std::runtime_error("没有待拣清单，请先执行 identify");
             has_inventory = false;
         }
@@ -172,14 +197,16 @@ inline std::optional<Plan> Resolve(const Json & payload, const Config & config)
                 step.target = *object;
             }
             if (config.execute) {
-                const auto require_position = [&](const std::string & name) {
-                    if (config.placements.at(name).at("position").is_null())
+                const auto require_placement = [&](const std::string & name, bool allow_default) {
+                    const auto & target = config.placements.at(name);
+                    if (allow_default && target.value("use_default", false)) return;
+                    if (!target.contains("position") || target.at("position").is_null())
                         throw std::runtime_error(name + ".position 必须填写三维坐标 [x, y, z]");
                 };
-                if (step.kind == "place") require_position(step.target);
-                if (step.kind == "organize_table") require_position(config.table_sort->handoff_placement);
+                if (step.kind == "place") require_placement(step.target, true);
+                if (step.kind == "organize_table") require_placement(config.table_sort->handoff_placement, false);
                 if (step.kind == "sort") {
-                    for (const auto & entry : config.sort_skills) require_position(entry.second.placement);
+                    for (const auto & entry : config.sort_skills) require_placement(entry.second.placement, true);
                 }
             }
             plan.steps.push_back(std::move(step));
@@ -234,17 +261,25 @@ inline Json PlacePayload(const Json & spec, const std::string & name)
     if (!spec.is_object()) throw std::runtime_error(name + " 必须为对象");
     for (const auto & entry : spec.items()) {
         const auto & field = entry.key();
-        if (field != "position" && field != "orientation" && field != "hold_sec" && field != "frame_id")
+        if (field != "position" && field != "orientation" && field != "hold_sec" && field != "frame_id" &&
+            field != "use_default")
             throw std::runtime_error(name + " 的放置字段无效：" + field);
     }
-    const auto & position = spec.at("position");
-    auto result = Json{{"position", nullptr}};
-    if (position.is_array() && position.size() == 3) {
-        result["position"] = Json::array();
-        for (const auto & coordinate : position)
-            result["position"].push_back(Number(coordinate, name + ".position", 1e6));
-    } else if (!position.is_null()) {
-        throw std::runtime_error(name + ".position 必须填写三维坐标 [x, y, z]");
+    auto result = Json::object();
+    if (spec.value("use_default", false)) {
+        if (spec.contains("position") || spec.contains("orientation") || spec.contains("frame_id"))
+            throw std::runtime_error(name + ".use_default 不能与末端位姿字段同时配置");
+        result["use_default"] = true;
+    } else {
+        const auto & position = spec.at("position");
+        result["position"] = nullptr;
+        if (position.is_array() && position.size() == 3) {
+            result["position"] = Json::array();
+            for (const auto & coordinate : position)
+                result["position"].push_back(Number(coordinate, name + ".position", 1e6));
+        } else if (!position.is_null()) {
+            throw std::runtime_error(name + ".position 必须填写三维坐标 [x, y, z]");
+        }
     }
     if (spec.contains("orientation")) {
         const auto & orientation = spec.at("orientation");
@@ -269,6 +304,39 @@ inline Json PlacePayload(const Json & spec, const std::string & name)
     return result;
 }
 
+inline std::map<std::string, std::string> LoadResultVoice(const Json & spec)
+{
+    static const std::map<std::string, std::string> defaults{
+        {"detect_success", "识别到{objects}"},
+        {"detect_empty", "未识别到物品"},
+        {"detect_failed", "物品检测失败"},
+        {"grasp_success", "抓取成功：{object}"},
+        {"grasp_failed", "抓取失败：{object}"},
+        {"grasp_skipped", "抓取未执行，请只识别一件物品"},
+    };
+    if (spec.is_boolean()) return spec.get<bool>() ? defaults : std::map<std::string, std::string>{};
+    if (!spec.is_object()) throw std::runtime_error("result_voice 必须为布尔值或对象");
+    const auto enabled = [&spec](const char * key) {
+        const auto value = spec.value(key, Json(true));
+        if (!value.is_boolean())
+            throw std::runtime_error(std::string("result_voice.") + key + " 必须为布尔值");
+        return value.get<bool>();
+    };
+    const bool detect_enabled = enabled("detect_enabled");
+    const bool grasp_enabled = enabled("grasp_enabled");
+    std::map<std::string, std::string> messages;
+    for (const auto & [key, value] : spec.items()) {
+        if (key == "detect_enabled" || key == "grasp_enabled") continue;
+        const auto field = "result_voice." + key;
+        if (!defaults.count(key)) throw std::runtime_error("未知播报项：" + field);
+        if (value.is_null()) continue;
+        auto message = Text(value, field);
+        if (key.rfind("detect_", 0) == 0 ? detect_enabled : grasp_enabled)
+            messages.emplace(key, std::move(message));
+    }
+    return messages;
+}
+
 inline Config LoadConfig(const std::string & path)
 {
     std::ifstream input(path);
@@ -281,12 +349,16 @@ inline Config LoadConfig(const std::string & path)
     if (default_arm != "both") Arm(default_arm);
     if (root.contains("completion_voice") && !root.at("completion_voice").is_null())
         config.completion_voice = Text(root.at("completion_voice"), "completion_voice");
+    config.result_voice = LoadResultVoice(root.value("result_voice", Json(false)));
     config.rpc_timeout = Timeout(root, "rpc_timeout_s", 3, 30);
     config.navigation_timeout = Timeout(root, "navigation_timeout_s", 120, 3600);
     config.action_timeout = Timeout(root, "action_timeout_s", 30, 600);
     config.detection_timeout = Timeout(root, "detection_timeout_s", 10, 60);
     config.grasp_timeout = Timeout(root, "grasp_timeout_s", 60, 900);
     config.place_timeout = Timeout(root, "place_timeout_s", 30, 900);
+    config.hand_dispatch_mode = root.value("hand_dispatch_mode", std::string("cancel_then_send"));
+    if (config.hand_dispatch_mode != "cancel_then_send" && config.hand_dispatch_mode != "force_direct")
+        throw std::invalid_argument("hand_dispatch_mode 须为 cancel_then_send 或 force_direct");
 
     const auto topics = root.value("topics", Json::object());
     if (!topics.is_object()) throw std::runtime_error("topics 必须为对象");
@@ -295,6 +367,11 @@ inline Config LoadConfig(const std::string & path)
     config.navigation_result = DdsTopic(topics.value("navigation_result", Json("/rpc/slam/response")));
     if (config.instruction == config.navigation_result)
         throw std::runtime_error("指令和导航结果话题须互不相同");
+    config.intent_reliable = DdsTopic(topics.value("intent_reliable", Json("/robot/input/intent_reliable")));
+    config.intent_ack = DdsTopic(topics.value("intent_ack", Json("/robot/input/intent_ack")));
+    if (config.intent_reliable == config.intent_ack)
+        throw std::runtime_error("可靠意图的请求与 ACK 话题须互不相同");
+    config.cmd_vel_topic = DdsTopic(topics.value("cmd_vel", Json("/cmd_vel")));
 
     const auto points = root.value("waypoints", Json::object());
     if (!points.is_object()) throw std::runtime_error("waypoints 必须为对象");
@@ -348,6 +425,48 @@ inline Config LoadConfig(const std::string & path)
                 if (!config.waypoints.count(name)) throw std::runtime_error("未知点位：" + name);
                 rule.steps.push_back({kind, name, {}});
                 config.needs_navigation = true;
+            } else if (kind == "wait" && spec.size() == 2 && spec.contains("seconds")) {
+                const auto seconds = Number(spec.at("seconds"), "wait.seconds", 3600);
+                if (seconds < 0) throw std::runtime_error("wait.seconds 不能小于 0");
+                rule.steps.push_back({kind, {}, {}, {}, {}, seconds});
+            } else if (kind == "cmd_vel") {
+                for (const auto & field : spec.items()) {
+                    if (field.key() != "type" && field.key() != "seconds" && field.key() != "vx" &&
+                        field.key() != "vy" && field.key() != "vyaw")
+                        throw std::runtime_error("未知 cmd_vel 字段：" + field.key());
+                }
+                Step step{kind};
+                step.velocity = ReadVelocity(spec, "cmd_vel");
+                rule.steps.push_back(step);
+                config.needs_cmd_vel = true;
+            } else if (kind == "identify" && spec.size() == 2 && spec.contains("retry_on_empty")) {
+                const auto & retry = spec.at("retry_on_empty");
+                if (!retry.is_object() || !retry.contains("moves") ||
+                    retry.size() != 1u + retry.contains("settle_seconds"))
+                    throw std::runtime_error("identify.retry_on_empty 需要 moves 和可选 settle_seconds");
+                const auto & moves = retry.at("moves");
+                if (!moves.is_array() || moves.empty())
+                    throw std::runtime_error("identify.retry_on_empty.moves 必须为非空数组");
+                Step step{kind};
+                step.retry_settle_seconds = Number(retry.value("settle_seconds", Json(0.5)),
+                    "identify.retry_on_empty.settle_seconds", 3600);
+                if (step.retry_settle_seconds < 0)
+                    throw std::runtime_error("identify.retry_on_empty.settle_seconds 不能小于 0");
+                for (const auto & move : moves) {
+                    if (!move.is_object() || move.size() != 2 || !move.contains("vy") || !move.contains("seconds"))
+                        throw std::runtime_error("identify 重试横移需要 vy 和 seconds");
+                    step.retry_moves.push_back(ReadVelocity(move, "identify.retry_on_empty.moves"));
+                }
+                rule.steps.push_back(std::move(step));
+                config.needs_cmd_vel = true;
+            } else if (kind == "nav_mode" && spec.size() == 2 && spec.contains("mode")) {
+                const auto mode = Text(spec.at("mode"), "nav_mode.mode");
+                if (mode != "manual" && mode != "auto" && mode != "follow")
+                    throw std::runtime_error("nav_mode.mode 必须为 manual、auto 或 follow");
+                rule.steps.push_back({kind, mode, {}});
+            } else if (kind == "finish_loop" && spec.size() == 1) {
+                rule.steps.push_back({kind, {}, {}});
+                config.needs_finish_loop = true;
             } else if (kind == "model" && spec.size() == (spec.contains("return_model") ? 3 : 2)) {
                 rule.steps.push_back(ModelStep(spec, config.execute, false));
             } else if (kind == "grasp" && spec.size() == 2u + spec.contains("model") + spec.contains("arm")) {
@@ -355,7 +474,9 @@ inline Config LoadConfig(const std::string & path)
                 const auto object = SiteValue(spec.at("object"), "object", config.execute);
                 const auto model = spec.contains("model") ? SiteValue(spec.at("model"), "grasp.model", config.execute) :
                     std::string{};
-                rule.steps.push_back({kind, object, {}, model, arm});
+                Step step{kind, object, {}, model, arm};
+                step.grasp_identified = object == "identified";
+                rule.steps.push_back(std::move(step));
             } else if (kind == "place" && spec.size() == 2u + spec.contains("arm")) {
                 const auto arm = Arm(spec.value("arm", Json(default_arm)));
                 rule.steps.push_back({kind, Placement(config, spec.at("placement")), {}, {}, arm});

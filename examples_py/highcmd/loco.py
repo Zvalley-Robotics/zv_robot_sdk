@@ -47,6 +47,8 @@ HELP_TEXT = """用法：loco [--network_interface=<网卡>] [--use_config] <命�
   --config=<command action>        单次切换配置：getup 姿态、nav manual/auto/follow、speed std/high、mode rl/spec/mocap/app
   --head=<yaw pitch>               单次下发头部角度（度，-180..180）
   --relative                       与 --head 配合使用，表示相对角度；默认绝对角度
+  --hand_preset=<手侧 手型>         单次发送灵巧手手型，手侧为 left 或 right
+                                   手型：file_open、five_close、three_open、three_close
 
 动作命令:
   --stop                          暂停当前动作（模型）
@@ -64,6 +66,7 @@ HELP_TEXT = """用法：loco [--network_interface=<网卡>] [--use_config] <命�
   loco --config="mode rl"
   loco --head="30 15"
   loco --head="10 5" --relative
+  loco --hand_preset="right five_close"
   loco --head_pose
   loco --version
   loco --move="0.3 0.0 0.0"
@@ -136,7 +139,7 @@ def parse_arguments(argv, options, error):
             if not set_command(options, key, "", error):
                 return False
             continue
-        if key in ("state", "move", "model", "config", "head"):
+        if key in ("state", "move", "model", "config", "head", "hand_preset"):
             if not value:
                 error.append(f"--{key} 需要参数")
                 return False
@@ -306,10 +309,26 @@ def main(argv):
             print("--head 需要两个 -180..180 度内的有限角度: yaw pitch", file=sys.stderr)
             return 1
 
+    hand_args = options["value"].split() if options["command"] == "hand_preset" else []
+    if options["command"] == "hand_preset" and (len(hand_args) != 2 or hand_args[0] not in ("left", "right")):
+        print("--hand_preset 需要手侧（left 或 right）和手型名称", file=sys.stderr)
+        return 1
+
     if options["useConfig"]:
         zv.ChannelFactory.Instance().Init(str(DDS_CONFIG_PATH))
     else:
         zv.ChannelFactory.Instance().Init(0, options["networkInterface"])
+
+    if options["command"] == "hand_preset":
+        hand, preset = hand_args
+        hand_client = zv.HandSkillClient()
+        hand_client.SetTimeout(3.0)
+        code, data = hand_client.SetPreset(hand, preset)
+        if code != 0:
+            print(f"手型指令失败，code={code} {data}", file=sys.stderr)
+            return 1
+        print(f"手型指令已发送：{hand} {preset}")
+        return 0
 
     client = zv.LocoClient()
     client.Init()

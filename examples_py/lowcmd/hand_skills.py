@@ -128,12 +128,15 @@ def run_skill(zv, args, timeout):
         return 0
 
     if args.command == "grasp":
-        code, data = client.Grasp(args.hand.lower(), args.object, timeout)
+        code, data = client.Grasp(args.hand.lower(), args.object, timeout, args.dispatch_mode)
     elif args.command == "place":
-        code, data = client.Place(args.hand.lower(), args.place_target, timeout)
+        code, data = client.Place(args.hand.lower(), args.place_target, timeout, args.dispatch_mode)
     elif args.command == "set_positions_rpc":
-        positions = array(args.positions, 6, integer(0, 1000))
-        code, data = client.SetPositions(args.hand.lower(), positions)
+        if args.preset is not None:
+            code, data = client.SetPreset(args.hand.lower(), args.preset)
+        else:
+            positions = array(args.positions, 6, integer(0, 1000))
+            code, data = client.SetPositions(args.hand.lower(), positions)
     else:
         code, data = client.Detect(timeout)
     try:
@@ -156,10 +159,14 @@ def main():
                                  "grasp", "place", "ik", "detect", "tf"), help="执行的手部命令")
     parser.add_argument("--hand", choices=("Left", "Right"), help="选择左手或右手")
     parser.add_argument("--positions", help="Revo2 六路目标位置，逗号分隔的 0～1000 整数")
+    parser.add_argument("--preset", choices=("file_open", "five_close", "three_open", "three_close"),
+                        help="手型预设，仅适用于 set_positions_rpc，与 --positions 二选一")
     parser.add_argument("--position", help="IK 目标位置 x,y,z，单位为米")
     parser.add_argument("--orientation", help="IK 目标姿态四元数 x,y,z,w")
     parser.add_argument("--frame", default="torso_link", help="IK 目标参考坐标系")
     parser.add_argument("--object", help="要抓取的物品类别，例如 orange")
+    parser.add_argument("--dispatch_mode", choices=("cancel_then_send", "force_direct"), default="cancel_then_send",
+                        help="抓放发送方式，默认取消并收尾后再发，也可强制直发")
     parser.add_argument("--place_target", help='放置目标 JSON，例如 {"use_default":true}，也可指定坐标、姿态及保持时间')
     parser.add_argument("--target_frame", help="TF 目标参考坐标系")
     parser.add_argument("--source_frame", help="待转换的 TF 源坐标系")
@@ -174,7 +181,11 @@ def main():
     args = parser.parse_args()
     if args.timeout_ms is None:
         args.timeout_ms = {"grasp": 60000, "place": 30000, "detect": 5000}.get(args.command, 3000)
-    required = {"set_positions": ("hand", "positions"), "set_positions_rpc": ("hand", "positions"),
+    if args.preset is not None and args.command != "set_positions_rpc":
+        parser.error("--preset 仅适用于 set_positions_rpc")
+    if args.command == "set_positions_rpc" and ((args.preset is None) == (args.positions is None)):
+        parser.error("--preset 和 --positions 必须且只能指定一个")
+    required = {"set_positions": ("hand", "positions"), "set_positions_rpc": ("hand",),
                 "grasp": ("hand", "object"), "place": ("hand", "place_target"),
                 "ik": ("hand", "position", "orientation"),
                 "tf": ("target_frame", "source_frame")}

@@ -10,3 +10,5 @@ python3 examples_py/robotcup/robotcup.py --config=examples/config/robotcup_indus
 ```
 
 省略 `--config` 时使用家庭赛配置。原有混合配置 `examples_py/robotcup/config.json` 仍可显式指定。
+
+`wait`、`finish_loop`、`nav_mode` 和 `cmd_vel` 使用与 C++ 相同的步骤配置。`--check` 可离线校验共用的赛题配置。

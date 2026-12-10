@@ -1,0 +1,39 @@
+{
+  "execute": true,
+  "receive_instruction": true,
+  "arm": "both",
+  "completion_voice": "任务已完成",
+  "grasp_timeout_s": 60,
+  "place_timeout_s": 30,
+  "topics": {
+    "instruction": "/robot/task/instruction",
+    "navigation_result": "/rpc/slam/response"
+  },
+  "waypoints": {
+    "初始点": {"scene_id": "xlc_gy", "navigation_model": "z01_pa_walk", "x": 1.9479, "y": 1.3119, "yaw": 1.7749},
+    "交付点": {"scene_id": "xlc_gy", "navigation_model": "z01_pa_walk", "x": -0.5923, "y": -0.1926, "yaw": -2.9067}
+  },
+  "placements": {
+    "水交付点": {"use_default": true, "hold_sec": 0.5}
+  },
+  "rules": [
+    {
+      "match": {"action": ["fetch"], "object": ["orange", "water", "drink"], "location": [null]},
+      "steps": [
+        {"type": "wait", "seconds": 2},
+        {"type": "grasp", "object": "match", "model": "t4_balance", "arm": "right"},
+        {"type": "wait", "seconds": 3},
+        {"type": "model", "model": "z01_pa_walk"},
+        {"type": "wait", "seconds": 3},
+        {"type": "cmd_vel","vx":-0.15,"seconds":3},
+        {"type": "wait", "seconds": 3},
+        {"type": "navigate", "waypoint": "交付点"},
+        {"type": "wait", "seconds": 3},
+        {"type": "model", "model": "t4_balance"},
+        {"type": "wait", "seconds": 3},
+        {"type": "place", "placement": "水交付点", "arm": "right"},
+        {"type": "wait", "seconds": 1}
+      ]
+    }
+  ]
+}

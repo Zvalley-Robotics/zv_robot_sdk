@@ -14,21 +14,26 @@ public:
     void Init() override
     {
         SetApiVersion("1.0.0");
-        RegistApi(grasp_api, 0);
-        RegistApi(place_api, 0);
+        // grasp_api / place_api 已废弃，不再注册；调用 Grasp/Place 将返回 RPC_ERR_CLIENT_API_NOT_REG。
         RegistApi(detect_api, 0);
         RegistApi(ik_api, 0);
         RegistApi(finger_api, 0);
     }
 
-    int32_t Grasp(const std::string & arm, const std::string & object, double timeout, std::string & data)
+    [[deprecated("Grasp is deprecated; the grasp skill has been removed")]] int32_t Grasp(
+        const std::string & arm, const std::string & object, double timeout, std::string & data,
+        const std::string & dispatch_mode = "cancel_then_send")
     {
-        return Call(grasp_api, Json{{"arm", arm}, {"object", object}, {"timeout_s", timeout}}.dump(), data);
+        return Call(grasp_api, Json{{"arm", arm}, {"object", object}, {"timeout_s", timeout},
+            {"dispatch_mode", dispatch_mode}}.dump(), data);
     }
 
-    int32_t Place(const std::string & arm, const nlohmann::json & target, double timeout, std::string & data)
+    [[deprecated("Place is deprecated; the place skill has been removed")]] int32_t Place(
+        const std::string & arm, const nlohmann::json & target, double timeout, std::string & data,
+        const std::string & dispatch_mode = "cancel_then_send")
     {
-        return Call(place_api, Json{{"arm", arm}, {"target", target}, {"timeout_s", timeout}}.dump(), data);
+        return Call(place_api, Json{{"arm", arm}, {"target", target}, {"timeout_s", timeout},
+            {"dispatch_mode", dispatch_mode}}.dump(), data);
     }
 
     int32_t Detect(double timeout, std::string & data)
@@ -39,6 +44,11 @@ public:
     int32_t SetPositions(const std::string & arm, const std::array<int, 6> & positions, std::string & data)
     {
         return Call(finger_api, Json{{"arm", arm}, {"positions", positions}}.dump(), data);
+    }
+
+    int32_t SetPreset(const std::string & arm, const std::string & preset, std::string & data)
+    {
+        return Call(finger_api, Json{{"arm", arm}, {"preset", preset}}.dump(), data);
     }
 
     std::vector<DetectedObject> DetectObjects(double timeout)

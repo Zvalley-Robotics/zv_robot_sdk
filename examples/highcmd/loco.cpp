@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 #include <zv/robot/channel/channel_factory.hpp>
+#include <zv/robot/hand/hand_skill_client.hpp>
 #include <zv/robot/loco/loco_client.hpp>
 #include <zv/third_party/nlohmann_json/json.hpp>
 
@@ -58,6 +59,8 @@ void printHelp()
   --config=<command action>        单次切换配置：getup 姿态、nav manual/auto/follow、speed std/high、mode rl/spec/mocap/app
   --head=<yaw pitch>               单次下发头部角度（度，-180..180）
   --relative                       与 --head 配合使用，表示相对角度；默认绝对角度
+  --hand_preset=<手侧 手型>         单次发送灵巧手手型，手侧为 left 或 right
+                                   手型：file_open、five_close、three_open、three_close
 
 动作命令:
   --stop                          暂停当前动作（模型）
@@ -75,6 +78,7 @@ void printHelp()
   loco --config="mode rl"
   loco --head="30 15"
   loco --head="10 5" --relative
+  loco --hand_preset="right five_close"
   loco --head_pose
   loco --version
   loco --move="0.3 0.0 0.0"
@@ -166,7 +170,8 @@ bool parseArguments(int argc, const char * const argv[], Options & options, std:
             }
             continue;
         }
-        if (key == "state" || key == "move" || key == "model" || key == "config" || key == "head") {
+        if (key == "state" || key == "move" || key == "model" || key == "config" || key == "head" ||
+            key == "hand_preset") {
             if (value.empty()) {
                 error = "--" + key + " 需要参数";
                 return false;
@@ -379,7 +384,31 @@ int main(int argc, const char * argv[])
         }
     }
 
+    std::string hand;
+    std::string preset;
+    if (options.command == "hand_preset") {
+        std::istringstream stream(options.value);
+        if (!(stream >> hand >> preset) || !(stream >> std::ws).eof() || (hand != "left" && hand != "right")) {
+            std::cerr << "--hand_preset 需要手侧（left 或 right）和手型名称" << std::endl;
+            return 1;
+        }
+    }
+
     example::InitDds(options.networkInterface, options.useConfig);
+
+    if (options.command == "hand_preset") {
+        zv::robot::HandSkillClient hand_client;
+        hand_client.Init();
+        hand_client.SetTimeout(3.0F);
+        std::string data;
+        const auto code = hand_client.SetPreset(hand, preset, data);
+        if (code != 0) {
+            std::cerr << "手型指令失败，code=" << code << " " << data << std::endl;
+            return 1;
+        }
+        std::cout << "手型指令已发送：" << hand << " " << preset << std::endl;
+        return 0;
+    }
 
     zv::robot::LocoClient client;
     client.Init();

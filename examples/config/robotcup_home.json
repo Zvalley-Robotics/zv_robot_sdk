@@ -1,8 +1,18 @@
 {
-  "execute": false,
+  "execute": true,
   "receive_instruction": true,
   "arm": "both",
-  "completion_voice": "家庭赛任务已完成",
+  "completion_voice": "任务已完成",
+  "result_voice": {
+    "detect_enabled": true,
+    "grasp_enabled": true,
+    "detect_success": "识别到{objects}",
+    "detect_empty": "未识别到物品",
+    "detect_failed": "物品检测失败",
+    "grasp_success": "抓取成功：{object}",
+    "grasp_failed": "抓取失败：{object}",
+    "grasp_skipped": "抓取未执行，请只识别一件物品"
+  },
   "grasp_timeout_s": 60,
   "place_timeout_s": 30,
   "topics": {
@@ -13,12 +23,13 @@
     {"action": "go", "location": "living room"}
   ],
   "waypoints": {
-    "客厅点位": {"scene_id": "xlc", "navigation_model": "t4_walk", "x": 0.0, "y": 0.0, "yaw": 0.0},
-    "茶几": {"scene_id": "xlc", "navigation_model": "t4_walk", "x": 0.0, "y": 0.0, "yaw": 0.0},
-    "饮品取用点": {"scene_id": "xlc", "navigation_model": "t4_walk", "x": 0.0, "y": 0.0, "yaw": 0.0}
+    "初始点": {"scene_id": "htjt", "navigation_model": "z01_pa_walk", "x": -0.8801, "y": 1.4304, "yaw": -0.9610},
+    "客厅点": {"scene_id": "htjt", "navigation_model": "z01_pa_walk", "x": -1.8545, "y": 0.7576, "yaw": -2.5470},
+    "茶几": {"scene_id": "htjt", "navigation_model": "z01_pa_walk", "x": -2.6159, "y": 0.1555, "yaw": -2.4745},
+    "饮品取用点": {"scene_id": "htjt", "navigation_model": "z01_pa_walk", "x": -3.3481, "y": 2.8480, "yaw": -1.0107}
   },
   "placements": {
-    "水交付点": {"position": null, "hold_sec": 0.5},
+    "水交付点": {"position": [0.45, 0.0, 0.02], "hold_sec": 0.5},
     "茶几中转点": {"position": [0.45, 0.0, 0.02]}
   },
   "table_sort": {
@@ -31,25 +42,56 @@
   "rules": [
     {
       "match": {"action": "go", "location": "living room"},
-      "steps": [{"type": "navigate", "waypoint": "客厅点位"}]
+      "steps": [
+	      {"type": "wait", "seconds": 2},
+        {"type": "navigate", "waypoint": "客厅点"},
+        {"type": "wait", "seconds": 1}
+      ]
     },
     {
       "match": {"action": ["organize"], "object": ["table"]},
       "steps": [
+	      {"type": "wait", "seconds": 2},
         {"type": "navigate", "waypoint": "茶几"},
+        {"type": "wait", "seconds": 3},
+        {"type": "finish_loop"},
+        {"type": "wait", "seconds": 1},
+        {"type": "finish_loop"},
+        {"type": "wait", "seconds": 3},
         {"type": "model", "model": "t4_balance"},
+        {"type": "wait", "seconds": 3},
         {"type": "organize_table"},
-        {"type": "model", "model": "t4_walk"}
+        {"type": "wait", "seconds": 3},
+        {"type": "model", "model": "z01_pa_walk"},
+        {"type": "wait", "seconds": 3},
+        {"type": "cmd_vel","vx":-0.15,"seconds":3},
+        {"type": "wait", "seconds": 1}
       ]
     },
     {
       "match": {"action": ["fetch"], "object": ["water", "drink"], "location": [null]},
       "steps": [
+	      {"type": "wait", "seconds": 2},
         {"type": "navigate", "waypoint": "饮品取用点"},
+        {"type": "wait", "seconds": 3},
         {"type": "grasp", "object": "match", "model": "t4_balance", "arm": "right"},
-        {"type": "model", "model": "t4_walk"},
-        {"type": "navigate", "waypoint": "客厅点位"},
-        {"type": "place", "placement": "水交付点", "arm": "right"}
+        {"type": "wait", "seconds": 3},
+        {"type": "model", "model": "z01_pa_walk"},
+        {"type": "wait", "seconds": 3},
+        {"type": "cmd_vel","vx":-0.15,"seconds":3},
+        {"type": "wait", "seconds": 3},
+        {"type": "navigate", "waypoint": "客厅点"},
+        {"type": "wait", "seconds": 3},
+        {"type": "place", "placement": "水交付点", "arm": "right"},
+        {"type": "wait", "seconds": 1}
+      ]
+    },
+    {
+      "match": {"action": ["back"], "object": ["object"], "location": ["init"]},
+      "steps": [
+        {"type": "wait", "seconds": 2},
+        {"type": "navigate", "waypoint": "初始点"},
+        {"type": "wait", "seconds": 1}
       ]
     }
   ]

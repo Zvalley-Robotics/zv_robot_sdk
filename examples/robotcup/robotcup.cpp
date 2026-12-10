@@ -6,13 +6,17 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <utility>
 #include <zv/idl/ros2/String_.hpp>
+#include <zv/idl/ros2/Twist_.hpp>
 #include <zv/robot/audio_rk/audio_rk_client.hpp>
+#include <zv/robot/channel/channel_publisher.hpp>
 #include <zv/robot/channel/channel_subscriber.hpp>
 #include <zv/robot/hand/hand_skill_client.hpp>
 #include <zv/robot/hand/hand_skills.hpp>
 #include <zv/robot/loco/loco_client.hpp>
+#include <zv/robot/loco/reliable_intent_client.hpp>
 #include <zv/robot/slam/slam_client.hpp>
 
 #include "../dds_options.hpp"
@@ -23,10 +27,12 @@ namespace
 {
 using namespace robotcup;
 using namespace std::chrono_literals;
+using zv::robot::ChannelPublisher;
 using zv::robot::ChannelSubscriber;
 using zv::robot::DetectedObject;
 using zv::robot::Response_;
 using Instruction = std_msgs::msg::dds_::String_;
+using Twist = geometry_msgs::msg::dds_::Twist_;
 
 enum class SkillResultCode : int32_t { Success = 0, Unreachable = -1, Failed = -2 };
 
@@ -77,6 +83,13 @@ public:
     {
         loco_.Init();
         loco_.SetTimeout(static_cast<float>(config.rpc_timeout));
+        if (config.needs_finish_loop) {
+            reliable_intent_ = std::make_unique<zv::robot::ReliableIntentClient>(config.intent_reliable, config.intent_ack);
+        }
+        if (config.needs_cmd_vel) {
+            cmd_vel_ = std::make_unique<ChannelPublisher<Twist>>(config.cmd_vel_topic);
+            cmd_vel_->InitChannel();
+        }
         if (config.needs_navigation) {
             slam_ = std::make_unique<zv::robot::SlamClient>();
             slam_->Init();
@@ -139,6 +152,39 @@ public:
         if (terminal.code != 1) throw std::runtime_error("导航失败：" + name + " " + terminal.data);
     }
 
+    void CmdVel(const Velocity & velocity)
+    {
+        Wait(config_.rpc_timeout, [&] { return cmd_vel_->GetMatchedSubscriberCount() > 0; }, config_.cmd_vel_topic);
+
+        Twist target;
+        target.linear_().x_(velocity.vx);
+        target.linear_().y_(velocity.vy);
+        target.angular_().z_(velocity.vyaw);
+        using Clock = std::chrono::steady_clock;
+        const auto duration = std::chrono::duration<double>(velocity.seconds);
+        const auto deadline = Clock::now() + std::chrono::ceil<Clock::duration>(duration);
+        try {
+            do {
+                CheckRunning();
+                cmd_vel_->Write(target);
+                const auto next = std::min(deadline, Clock::now() + 100ms);
+                example::SleepFor(std::chrono::ceil<std::chrono::milliseconds>(next - Clock::now()));
+            } while (!example::StopRequested() && Clock::now() < deadline);
+        } catch (...) {
+            try { cmd_vel_->Write(Twist{}); }
+            catch (const std::exception & error) { Emit("cmd_vel_stop_failed", {{"error", error.what()}}); }
+            throw;
+        }
+        cmd_vel_->Write(Twist{});
+        CheckRunning();
+    }
+
+    void NavMode(const std::string & mode)
+    {
+        CheckRunning();
+        CheckCode(loco_.SetConfig("nav", mode), "SetConfig(nav, " + mode + ")");
+    }
+
     void Model(const Step & step)
     {
         ActiveModel();
@@ -150,6 +196,45 @@ public:
         CheckCode(loco_.FinishLoop(), "FinishLoop(" + step.target + ")");
         Wait(config_.action_timeout, [&] { return ActiveModel() == step.return_model; },
             "模型恢复 " + step.return_model);
+    }
+
+    void FinishLoop(const Json & event_id)
+    {
+        using namespace robot_interfaces::msg::dds_::RobotIntentAck_Constants;
+        CheckRunning();
+        if (!unconfirmed_finish_loop_.empty()) {
+            throw std::runtime_error("上一次 FinishLoop 的 ACK 未确认，request_id=" + unconfirmed_finish_loop_);
+        }
+
+        const auto now = std::chrono::system_clock::now().time_since_epoch();
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now);
+        const auto request_id = "robotcup-" + std::to_string(now.count()) + "-" +
+            std::to_string(std::random_device{}()) + "-" + std::to_string(++finish_loop_sequence_);
+        robot_interfaces::msg::dds_::RobotIntent_ intent;
+        // Match the default routing identity of the existing zv_api loco endpoint.
+        intent.source_("teleop");
+        intent.priority_(50);
+        intent.intent_type_("model");
+        intent.command_("finish_loop");
+        intent.header_().stamp_().sec_(static_cast<int32_t>(seconds.count()));
+        intent.header_().stamp_().nanosec_(
+            static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - seconds).count()));
+
+        const auto timeout = std::chrono::ceil<std::chrono::milliseconds>(
+            std::chrono::duration<double>(config_.rpc_timeout));
+        unconfirmed_finish_loop_ = request_id;
+        const zv::robot::ReliableIntentClient::Request request(request_id, intent);
+        const auto ack = reliable_intent_->Send(request, static_cast<uint32_t>(timeout.count()));
+        if (!ack) throw std::runtime_error("FinishLoop ACK 超时，踏步状态未确认，request_id=" + request_id);
+
+        Emit("finish_loop_ack", {{"event_id", event_id}, {"request_id", request_id},
+                                 {"ack_status", ack->status_()}, {"detail", ack->detail_()}});
+        if (ack->status_() == STATUS_RECEIVED_ || ack->status_() == STATUS_DUPLICATE_) {
+            unconfirmed_finish_loop_.clear();
+            return;
+        }
+        if (ack->status_() == STATUS_REJECTED_) unconfirmed_finish_loop_.clear();
+        throw std::runtime_error("FinishLoop ACK 未接受，request_id=" + request_id + "，" + ack->detail_());
     }
 
     std::vector<DetectedObject> Detect()
@@ -236,22 +321,55 @@ public:
 
     void Announce(const Json & event_id)
     {
-        if (config_.completion_voice.empty() || example::StopRequested()) return;
+        Speak(event_id, config_.completion_voice, "completion_voice");
+    }
+
+    void SpeakResult(const Json & event_id, const std::string & key,
+        const std::string & placeholder = {}, const std::string & names = {})
+    {
+        const auto entry = config_.result_voice.find(key);
+        if (entry == config_.result_voice.end()) return;
+        auto text = entry->second;
+        if (!placeholder.empty()) {
+            for (size_t pos = 0; (pos = text.find(placeholder, pos)) != std::string::npos; pos += names.size())
+                text.replace(pos, placeholder.size(), names);
+        }
+        Speak(event_id, text, "result_voice");
+    }
+
+    void SpeakDetectionResult(const Json & event_id, const std::vector<DetectedObject> & objects)
+    {
+        if (objects.empty()) {
+            SpeakResult(event_id, "detect_empty");
+            return;
+        }
+        if (!config_.result_voice.count("detect_success")) return;
+        std::string names;
+        for (size_t i = 0; i < objects.size(); ++i) {
+            if (i != 0) names += "、";
+            names += objects[i].name;
+        }
+        SpeakResult(event_id, "detect_success", "{objects}", names);
+    }
+
+private:
+    void Speak(const Json & event_id, const std::string & text, const std::string & status)
+    {
+        if (text.empty() || example::StopRequested()) return;
         try {
             zv::robot::AudioRkClient audio;
             audio.Init();
             audio.SetTimeout(static_cast<float>(config_.rpc_timeout));
             zv::robot::AudioRkRequestResult result;
-            const auto code = audio.PublishRequest(3, config_.completion_voice, 100, false, result);
+            const auto code = audio.PublishRequest(3, text, 100, false, result);
             if (code != 0 || !result.success)
                 throw std::runtime_error("语音请求失败：" + std::to_string(code) + " " + result.message);
-            Emit("completion_voice_accepted", {{"event_id", event_id}});
+            Emit((status + "_accepted").c_str(), {{"event_id", event_id}});
         } catch (const std::exception & error) {
-            Emit("completion_voice_failed", {{"event_id", event_id}, {"error", error.what()}});
+            Emit((status + "_failed").c_str(), {{"event_id", event_id}, {"error", error.what()}});
         }
     }
 
-private:
     void PrepareSkillRpc(double timeout)
     {
         CheckRunning();
@@ -265,14 +383,15 @@ private:
             throw std::runtime_error("stop 为技能停止命令");
         PrepareSkillRpc(config_.grasp_timeout);
         std::string data;
-        return static_cast<SkillResultCode>(hand_skill_.Grasp(arm, object, config_.grasp_timeout, data));
+        return static_cast<SkillResultCode>(
+            hand_skill_.Grasp(arm, object, config_.grasp_timeout, data, config_.hand_dispatch_mode));
     }
 
     void PlaceTarget(const Json & target, const std::string & arm)
     {
         PrepareSkillRpc(config_.place_timeout);
         std::string data;
-        const auto code = hand_skill_.Place(arm, target, config_.place_timeout, data);
+        const auto code = hand_skill_.Place(arm, target, config_.place_timeout, data, config_.hand_dispatch_mode);
         CheckCode(code, "放置 " + arm + " " + data);
     }
 
@@ -310,6 +429,10 @@ private:
     const Config & config_;
     zv::robot::LocoClient loco_;
     std::unique_ptr<zv::robot::SlamClient> slam_;
+    std::unique_ptr<zv::robot::ReliableIntentClient> reliable_intent_;
+    std::unique_ptr<ChannelPublisher<Twist>> cmd_vel_;
+    std::string unconfirmed_finish_loop_;
+    uint64_t finish_loop_sequence_ = 0;
     zv::robot::HandSkillClient hand_skill_;
     tour::NavigationResults results_;
     // 先销毁订阅器，再销毁回调访问的结果队列。
@@ -324,23 +447,74 @@ void RunPlan(const Plan & plan, RobotActions * actions, Inventory & inventory, b
         CheckRunning();
         Json fields{{"event_id", plan.event_id}, {"index", ++index}, {"type", step.kind}, {"target", step.target}};
         if (!step.arm.empty()) fields["arm"] = step.arm;
+        if (step.kind == "wait") fields["seconds"] = step.wait_seconds;
+        if (!step.retry_moves.empty()) fields["retry_count"] = step.retry_moves.size();
+        if (step.kind == "cmd_vel") {
+            fields["seconds"] = step.velocity.seconds;
+            fields["vx"] = step.velocity.vx;
+            fields["vy"] = step.velocity.vy;
+            fields["vyaw"] = step.velocity.vyaw;
+        }
         Emit("step", std::move(fields));
         if (!actions) {
-            if (step.kind == "identify" || step.kind == "sort") inventory.ready = step.kind == "identify";
+            if (step.kind == "identify" || step.kind == "sort" || step.grasp_identified)
+                inventory.ready = step.kind == "identify";
             continue;
         }
-        if (step.kind == "navigate") actions->Navigate(step.target);
+        if (step.kind == "wait") {
+            const auto duration = std::chrono::duration<double>(step.wait_seconds);
+            example::SleepFor(std::chrono::ceil<std::chrono::milliseconds>(duration));
+        } else if (step.kind == "navigate") actions->Navigate(step.target);
+        else if (step.kind == "cmd_vel") actions->CmdVel(step.velocity);
+        else if (step.kind == "nav_mode") actions->NavMode(step.target);
         else if (step.kind == "model") actions->Model(step);
-        else if (step.kind == "grasp") actions->Grasp(step.target, step.arm, step.grasp_model);
-        else if (step.kind == "place") actions->Place(step.target, step.arm);
+        else if (step.kind == "finish_loop") actions->FinishLoop(plan.event_id);
+        else if (step.kind == "grasp") {
+            if (step.grasp_identified && (!inventory.ready || inventory.remaining.size() != 1)) {
+                actions->SpeakResult(plan.event_id, "grasp_skipped");
+                throw std::runtime_error("按识别清单抓取需要恰好一件物品，当前数量：" +
+                    std::to_string(inventory.remaining.size()));
+            }
+            const auto & object = step.grasp_identified ? inventory.remaining.front().name : step.target;
+            if (step.grasp_identified)
+                Emit("grasp_identified", {{"event_id", plan.event_id}, {"object", object}, {"arm", step.arm}});
+            try {
+                actions->Grasp(object, step.arm, step.grasp_model);
+            } catch (const std::exception &) {
+                actions->SpeakResult(plan.event_id, "grasp_failed", "{object}", object);
+                throw;
+            }
+            actions->SpeakResult(plan.event_id, "grasp_success", "{object}", object);
+            if (step.grasp_identified) inventory = {};
+        } else if (step.kind == "place") actions->Place(step.target, step.arm);
         else if (step.kind == "organize_table") actions->OrganizeTable(plan.event_id);
         else if (step.kind == "detect" || step.kind == "identify") {
             if (step.kind == "identify") inventory = {};
-            const auto objects = actions->Detect();
+            const auto detect = [&] {
+                try {
+                    return actions->Detect();
+                } catch (const std::exception &) {
+                    actions->SpeakResult(plan.event_id, "detect_failed");
+                    throw;
+                }
+            };
+            auto objects = detect();
+            size_t attempt = 1;
+            for (const auto & move : step.retry_moves) {
+                if (!objects.empty()) break;
+                Emit("identify_retry", {{"event_id", plan.event_id}, {"attempt", ++attempt},
+                    {"vy", move.vy}, {"seconds", move.seconds}});
+                actions->CmdVel(move);
+                const auto settle = std::chrono::duration<double>(step.retry_settle_seconds);
+                example::SleepFor(std::chrono::ceil<std::chrono::milliseconds>(settle));
+                CheckRunning();
+                objects = detect();
+            }
             auto detected = Json::array();
             for (const auto & object : objects)
                 detected.push_back({{"name", object.name}, {"child_frame_id", object.child_frame_id}});
             Emit("detected", {{"event_id", plan.event_id}, {"objects", detected}});
+            actions->SpeakDetectionResult(plan.event_id, objects);
             if (objects.empty()) throw std::runtime_error("未识别到物品");
             if (step.kind == "identify") {
                 inventory.remaining.assign(objects.begin(), objects.end());

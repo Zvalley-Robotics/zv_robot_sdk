@@ -1,8 +1,18 @@
 {
-  "execute": false,
+  "execute": true,
   "receive_instruction": true,
   "arm": "both",
-  "completion_voice": "工业赛分拣任务已完成",
+  "completion_voice": "任务已完成",
+  "result_voice": {
+    "detect_enabled": true,
+    "grasp_enabled": true,
+    "detect_success": "识别到{objects}",
+    "detect_empty": "未识别到物品",
+    "detect_failed": "物品检测失败",
+    "grasp_success": "抓取成功：{object}",
+    "grasp_failed": "抓取失败：{object}",
+    "grasp_skipped": "抓取未执行，请只识别一件物品"
+  },
   "grasp_timeout_s": 60,
   "place_timeout_s": 30,
   "topics": {
@@ -10,25 +20,54 @@
     "navigation_result": "/rpc/slam/response"
   },
   "waypoints": {
-    "工位一": {"scene_id": "xlc", "navigation_model": "t4_walk", "x": -0.6023, "y": 3.7760, "yaw": -2.0417},
-    "工位二": {"scene_id": "xlc", "navigation_model": "t4_walk", "x": 0.0, "y": 0.0, "yaw": 0.0}
+    "初始点": {"scene_id": "hdgy", "navigation_model": "z01_pa_walk", "x": -0.0128, "y": 0.5323, "yaw": -2.1418},
+    "工位一": {"scene_id": "hdgy", "navigation_model": "z01_pa_walk", "x": -3.9570, "y": 3.0544, "yaw": 1.3466},
+    "工位二": {"scene_id": "hdgy", "navigation_model": "z01_pa_walk", "x": -5.7271, "y": 1.5869, "yaw": 2.8289}
   },
   "placements": {
-    "分拣区1": {"position": null}
+    "分拣区1": {"use_default": true}
   },
   "rules": [
     {
       "match": {"action": ["recognize"], "object": ["object"], "location": ["first"]},
       "steps": [
+        {"type": "wait", "seconds": 2},
         {"type": "navigate", "waypoint": "工位一"},
-        {"type": "identify"}
+        {"type": "wait", "seconds": 1},
+        {"type": "identify", "retry_on_empty": {
+          "settle_seconds": 0.5,
+          "moves": [{"vy": 0.1, "seconds": 1}, {"vy": -0.1, "seconds": 2}]
+        }},
+	      {"type": "wait", "seconds": 3}
       ]
     },
     {
       "match": {"action": ["pick"], "object": ["recognized object"], "location": ["second"]},
       "steps": [
+        {"type": "wait", "seconds": 2},
+        {"type": "cmd_vel","vx":-0.15,"seconds":3},
+        {"type": "wait", "seconds": 3},
         {"type": "navigate", "waypoint": "工位二"},
-        {"type": "sort"}
+        {"type": "wait", "seconds": 3},
+        {"type": "finish_loop"},
+        {"type": "wait", "seconds": 1},
+        {"type": "finish_loop"},
+        {"type": "wait", "seconds": 3},
+        {"type": "model", "model": "t4_balance"},
+        {"type": "wait", "seconds": 3},
+        {"type": "sort"},
+        {"type": "model", "model": "z01_pa_walk"},
+        {"type": "wait", "seconds": 1}
+      ]
+    },
+    {
+      "match": {"action": ["back"], "object": ["object"], "location": ["init"]},
+      "steps": [
+        {"type": "wait", "seconds": 2},
+        {"type": "cmd_vel","vx":-0.15,"seconds":3},
+        {"type": "wait", "seconds": 3},
+        {"type": "navigate", "waypoint": "初始点"},
+        {"type": "wait", "seconds": 1}
       ]
     }
   ],
