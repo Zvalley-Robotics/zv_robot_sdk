@@ -882,48 +882,9 @@ WAV 路径以各点的 `wav_file` 为准，不按点位名称推导，需提前�
 入筐时使用对应手臂的默认放置关节位。
 归属筐的手臂抓取返回 `-1` 时，另一只手将物品放到配置的公共中转位置，再由原手臂抓回并入筐。
 
-##### 抓取和放置话题
+##### 抓取示例
 
-以下方向以技能节点为准。`{arm}` 为 `left` 或 `right`。
-
-| 方向 | 话题 | 消息 | 业务信息 |
-| --- | --- | --- | --- |
-| 订阅 | `/robocup/{arm}/grasp/target` | `std_msgs/String` | `data` 为物品类型名，如 `orange`，触发该臂抓取 |
-| 发布 | `/robocup/{arm}/grasp/result` | `std_msgs/Int32` | 该臂抓取结果，`0` 成功，`-1` 不可达，`-2` 抓取失败。发布端以 transient local 保留最新一条 |
-| 订阅 | `/robocup/{arm}/place/target` | `std_msgs/String` | `data` 为 JSON，可指定 `position: [x,y,z]`，或用 `{"use_default":true}` 选择该臂默认放置关节位。两种方式均可指定 `hold_sec` |
-| 发布 | `/robocup/{arm}/place/result` | `std_msgs/Bool` | 该臂放置结果 |
-
-话题决定请求手臂，技能节点据此选择逆解服务、末端帧、发布槽位和补偿索引。
-右臂沿用已标定航点。左臂起手航点待标定，当前请求在启动手臂运动前返回失败，
-填入左臂标定航点后可启用。
-
-省略 `orientation` 时，末端 x 轴朝下，yaw 取肩膀参考帧至放置点连线的基准方位。
-`hold_sec` 默认为 0.5 秒，表示末端到位后保持多久再松手。
-抓取和放置串行执行，收到当前手臂的成功结果后继续。
-到达、位置、朝向及定位误差由导航后端判断，示例不再自行校验，也不根据导航就绪状态判定到达。
-RK 提交播放后，导览先等待播放器报告 `PLAYING`，再等待 `IDLE` 且 `queue_size=0`。
-NX 通过 `AudioClient::PlayWavFile` 同步播放，成功要求 RPC 返回 `0` 且播放结果 `success=true`。
-
-`t4_zl*` 为一次性动作，语音播放期间
-通过 `SetModel` 按编排顺序及各步骤等待间隔下发，不等待状态中的模型名称匹配，
-不发送结束、暂停或切回行走模型的命令。语音结束后停止后续步骤，已触发的动作由机器人自行完成。
-动作间隔应不小于前一动作时长，并留足完整播放时间。例如先下发 `t4_zl1`，至少 14.76 秒后下发 `t4_zl2`：
-
-```json
-{
-    "actions": [
-        {"model": "t4_zl1", "delay_s": 0},
-        {"model": "t4_zl2", "delay_s": 14.76}
-    ]
-}
-```
-
-其他循环动作按 `action_once` 控制，通过 `FinishLoop` 结束当前循环并等待回到行走模型。
-导览示例通过通用 `ChannelSubscriber<Response_>` 监听 `rt/rpc/slam/response`，
-按本次导航请求 ID 等待 `zv_api` 转发的最终结果，无需额外订阅原生 `/slam/status`。
-导航失败、通信异常或等待超时则结束导览，不自动重发、恢复导航或等待人工确认。
-错误或中断退出时尝试取消自身导航、暂停自身仍在播放的循环讲解动作；一次性动作停止后续下发，
-已触发的动作自行完成。已发出的 NX 同步播放请求可能等待到完成或超时，程序不自动关闭 SLAM。
+https://github.com/Zvalley-Robotics/zv_robocup_grasp_demo.git
 
 #### 地图管理
 
