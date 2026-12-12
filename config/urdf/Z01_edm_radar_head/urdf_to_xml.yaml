@@ -1,0 +1,21 @@
+# Z01_edm_radar_head URDF → XML 生成配置（工程样机雷达头金属躯干版）
+# 结构基于 Z01_edm：躯干外观换为金属躯干 STL，头部换为固定式雷达头
+# （head_fixed 为 fixed 关节，导入器会将其折叠进 torso_link）；
+# 躯干/头部质量、质心与惯量按 T4工程化造型版雷达头部&躯干参数20261205 更新。
+# 关节/执行器物理参数与手工补丁全部继承 Z01_edm。
+
+extends: ../Z01_edm/urdf_to_xml.yaml
+
+# 头部传感器坐标系（位置在 torso_link 坐标系下；head_fixed 折叠后与 torso 同系）：
+# 相机 camera_link：xyz=(0.0622967, 0, 0.478621)，安装角为前向 +x 下俯 33°
+#   （URDF camera 关节 rpy="0 0.57595865 0"）。
+# 雷达 radar_link：xyz=(0.009, 0, 0.4269029)，无旋转。
+# 两个 fixed 关节在导入时折叠进 torso_link，故在 torso body 上补 camera/site。
+# 相机下俯 33° 的 MJCF 朝向：x_cam=-y_torso，y_cam=(sin33,0,cos33)；
+# 调整安装角时需同步修改 URDF camera 关节 rpy 与本处 xyaxes 的 (sin,cos)。
+extras:
+  - xpath: "worldbody/body[@name='torso_link']"
+    append: |
+      <camera name="depth_cam" pos="0.0622967 0 0.478621"
+              xyaxes="0 -1 0 0.5446390350 0 0.8386705679" fovy="58.29" resolution="64 36"/>
+      <site name="radar" pos="0.009 0 0.4269029" size="0.01"/>

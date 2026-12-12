@@ -2,6 +2,11 @@
   "execute": true,
   "receive_instruction": true,
   "arm": "both",
+  "object_labels": {
+    "controller": "控制器",
+    "cable": "网线",
+    "bolt": "螺栓"
+  },
   "completion_voice": "任务已完成",
   "result_voice": {
     "detect_enabled": true,
@@ -25,7 +30,7 @@
     "工位二": {"scene_id": "hdgy", "navigation_model": "z01_pa_walk", "x": -5.7271, "y": 1.5869, "yaw": 2.8289}
   },
   "placements": {
-    "水交付点": {"use_default": true, "hold_sec": 0.5}
+    "水交付点": {"place_location": "hand", "put_type": 2}
   },
   "rules": [
     {
@@ -63,7 +68,7 @@
         {"type": "wait", "seconds": 3},
         {"type": "model", "model": "t4_balance"},
         {"type": "wait", "seconds": 3},
-        {"type": "place", "arm": "right"},
+        {"type": "place", "placement": "水交付点", "arm": "right"},
         {"type": "wait", "seconds": 3},
         {"type": "model", "model": "z01_pa_walk"},
         {"type": "wait", "seconds": 1}

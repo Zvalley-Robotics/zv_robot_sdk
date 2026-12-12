@@ -144,15 +144,17 @@ int RunSkill(const example::DdsArguments & args, const std::string & command, co
     }
 
     std::string data;
-    const auto arm = hand == "Left" ? "left" : "right";
-    const auto mode = Option(args, "dispatch_mode", "cancel_then_send");
-    if (mode != "cancel_then_send" && mode != "force_direct")
-        throw std::invalid_argument("--dispatch_mode 须为 cancel_then_send 或 force_direct");
+    const auto arm = hand == "Left" ? "left" : hand == "Right" ? "right" : "auto";
     int32_t code;
     if (command == "grasp") {
-        code = client.Grasp(arm, example::RequireOption(args, "object"), timeout, data, mode);
+        code = client.Grasp(arm, example::RequireOption(args, "object"), timeout, data,
+                            example::ParseInteger(Option(args, "retract_pose", "1"), 1, 2));
     } else if (command == "place") {
-        code = client.Place(arm, Json::parse(example::RequireOption(args, "place_target")), timeout, data, mode);
+        code = client.Place(arm, example::RequireOption(args, "place_location"), timeout, data,
+                            example::ParseInteger(Option(args, "put_type", "1"), 1, 2));
+    } else if (command == "seq") {
+        const auto classes = Json::parse(Option(args, "target_classes", "[]")).get<std::vector<std::string>>();
+        code = client.Sequence(classes, timeout, data, example::ParseInteger(Option(args, "sort_mode", "0"), 0, 3));
     } else if (command == "set_positions_rpc") {
         if (args.values.count("preset")) {
             code = client.SetPreset(arm, example::RequireOption(args, "preset"), data);
@@ -168,7 +170,7 @@ int RunSkill(const example::DdsArguments & args, const std::string & command, co
     if (!result.is_object()) result = Json::object();
     result["code"] = code;
     if (code != 0 && !result.contains("error") && !result.contains("message")) {
-        result["error"] = code == -1 ? "抓取目标不可达" :
+        result["error"] = code == 11 ? "目标不可达" :
             code == -2 ? "技能执行失败" : "技能 RPC 失败";
     }
     std::cout << result.dump() << std::endl;
@@ -181,12 +183,12 @@ int main(int argc, const char * const argv[])
     try {
         const auto args = example::ParseDdsArguments(
             argc, argv,
-            {"command", "hand", "positions", "preset", "position", "orientation", "frame", "object", "place_target",
-             "target_frame", "source_frame", "dispatch_mode",
+            {"command", "hand", "positions", "preset", "position", "orientation", "frame", "object", "place_location",
+             "target_frame", "source_frame", "retract_pose", "put_type", "target_classes", "sort_mode",
              "timeout_ms", "max_age_ms", "count", "period_ms"});
         if (args.help || argc == 1) {
             std::cout
-                << "用法：handSkills --command=state|monitor_positions|set_positions|set_positions_rpc|grasp|place|ik|detect|tf "
+                << "用法：handSkills --command=state|monitor_positions|set_positions|set_positions_rpc|grasp|place|seq|ik|detect|tf "
                    "[--use_config]\n"
                    "  state 查询实测位置 [--hand=Left|Right] [--count=1 （0 表示持续输出）] [--period_ms=200] [--max_age_ms=1000]\n"
                    "  monitor_positions 订阅指令目标 [--hand=Left|Right] [--count=1 （0 表示持续输出）] [--period_ms=200]\n"
@@ -195,11 +197,11 @@ int main(int argc, const char * const argv[])
                    "  手型：file_open、five_close、three_open、three_close\n"
                    "  ik 求解手臂逆运动学 --hand=Left|Right --position=x,y,z --orientation=qx,qy,qz,qw [--frame=torso_link]\n"
                    "  detect 触发一次物品检测并返回结果\n"
-                   "  grasp 抓取指定类别 --hand=Left|Right --object=orange\n"
-                   "  抓放发送方式 --dispatch_mode=cancel_then_send（默认）|force_direct（强制直发）\n"
-                   "  place 放置 --hand=Left|Right --place_target='{\"use_default\":true}'，或传 position、四元数、hold_sec\n"
+                   "  grasp 抓取指定类别 --hand=Left|Right --object=orange [--retract_pose=1|2]\n"
+                   "  place 放置 --place_location=box|blue_box|yellow_box|green_box|hand [--hand=Auto|Left|Right] [--put_type=1|2]\n"
+                   "  seq 检测并排序 [--target_classes='[\"orange\",\"water\"]'] [--sort_mode=0|1|2|3]\n"
                    "  tf 查询坐标变换 --target_frame=torso_link --source_frame=camera_real_link [--max_age_ms=1000]\n"
-                   "  超时：抓取 60000ms、放置 30000ms、检测 5000ms，其他 3000ms，可用 --timeout_ms 覆盖\n"
+                   "  超时：抓取 60000ms、放置 30000ms、检测和排序 5000ms，其他 3000ms，可用 --timeout_ms 覆盖\n"
                    "  DDS 参数：[--network_interface=<iface>] 或 [--use_config]\n";
             return 0;
         }
@@ -210,13 +212,14 @@ int main(int argc, const char * const argv[])
         if (command == "set_positions_rpc" && preset_count == args.values.count("positions"))
             throw std::invalid_argument("--preset 和 --positions 必须且只能指定一个");
         const auto hand = Option(args, "hand", "");
-        if (!hand.empty() && hand != "Left" && hand != "Right") throw std::invalid_argument("Use --hand=Left|Right");
+        if (!hand.empty() && hand != "Left" && hand != "Right" && !(command == "place" && hand == "Auto"))
+            throw std::invalid_argument("Use --hand=Left|Right (or Auto for place)");
         if ((command == "ik" || command == "set_positions" || command == "set_positions_rpc" ||
-             command == "grasp" || command == "place") && hand.empty())
+             command == "grasp") && hand.empty())
             throw std::invalid_argument("Missing --hand");
         const auto side = hand == "Left" ? HandSide::Left : HandSide::Right;
         const auto default_timeout = command == "grasp" ? "60000" :
-            command == "place" ? "30000" : command == "detect" ? "5000" : "3000";
+            command == "place" ? "30000" : (command == "detect" || command == "seq") ? "5000" : "3000";
         const int timeout = example::ParseInteger(Option(args, "timeout_ms", default_timeout), 1, 900000);
         const int max_age = example::ParseInteger(Option(args, "max_age_ms", "1000"), 1, 60000);
         const int count = example::ParseInteger(Option(args, "count", "1"), 0, 1000000);
@@ -239,7 +242,7 @@ int main(int argc, const char * const argv[])
                             count, period);
         } else if (command == "monitor_positions") {
             MonitorCommands(hand, timeout, count, period);
-        } else if (command == "ik" || command == "detect" || command == "grasp" || command == "place" ||
+        } else if (command == "ik" || command == "detect" || command == "grasp" || command == "place" || command == "seq" ||
                    command == "set_positions_rpc") {
             return RunSkill(args, command, hand, side, timeout);
         } else if (command == "tf") {

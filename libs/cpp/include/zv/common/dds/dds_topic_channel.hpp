@@ -2,6 +2,7 @@
 
 //#include <iostream>
 #include <thread>
+#include <utility>
 #include <zv/common/dds/dds_entity.hpp>
 #include <zv/common/dds/dds_qos.hpp>
 
@@ -16,7 +17,35 @@ class DdsTopicChannel
 public:
     explicit DdsTopicChannel() {}
 
-    ~DdsTopicChannel() {}
+    ~DdsTopicChannel()
+    {
+        if (!reader_ && !listener_) {
+            return;
+        }
+
+        if (listener_) {
+            listener_->StopCallbacks();
+            listener_->Stop();
+        }
+
+        // Keep the reader and its listener alive until Cyclone DDS drains active callbacks.
+        auto close_reader = [reader = std::move(reader_), listener = std::move(listener_)]() mutable {
+            try {
+                if (reader) {
+                    reader->close();
+                }
+            } catch (...) {
+                // Match the DDS reader destructor's best-effort cleanup.
+            }
+            reader.reset();
+            listener.reset();
+        };
+        if (detail::DdsCallbackScope::Active()) {
+            std::thread(std::move(close_reader)).detach();
+        } else {
+            close_reader();
+        }
+    }
 
     void SetTopic(const DdsParticipantPtr & participant, const std::string & name, const DdsTopicQos & qos)
     {
@@ -34,6 +63,7 @@ public:
     {
         listener_ = std::make_shared<DdsReaderListener<MSG>>();
         listener_->SetCallback(cb);
+        listener_->SetQueue(queue_len);
         // Install the listener during creation: attaching it to an enabled reader
         // can synchronously deliver cached samples while CycloneDDS holds its lock.
         reader_ = std::make_shared<DdsReader<MSG>>(getRef(subscriber), getRef(topic_), qos,
@@ -89,9 +119,8 @@ public:
 private:
     DdsWriterPtr<MSG> writer_;
     DdsTopicPtr<MSG> topic_;
-    // The reader holds a raw listener pointer and must close before the listener is destroyed.
-    DdsReaderListenerPtr<MSG> listener_;
     DdsReaderPtr<MSG> reader_;
+    DdsReaderListenerPtr<MSG> listener_;
 };
 
 template <typename MSG>

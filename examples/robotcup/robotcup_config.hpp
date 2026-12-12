@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -94,6 +96,12 @@ inline Velocity ReadVelocity(const Json & spec, const std::string & field)
         Number(spec.value("vyaw", Json(0)), field + ".vyaw", 1.0)};
 }
 
+inline bool IsPlaceLocation(const std::string & location)
+{
+    return location == "box" || location == "blue_box" || location == "yellow_box" ||
+           location == "green_box" || location == "hand";
+}
+
 struct Step
 {
     std::string kind, target, return_model;
@@ -103,6 +111,7 @@ struct Step
     std::vector<Velocity> retry_moves;
     double retry_settle_seconds = 0;
     bool grasp_identified = false;
+    std::string place_location;
 };
 
 struct Rule
@@ -116,10 +125,16 @@ struct SortSkill
     std::string placement, arm;
 };
 
+enum class TableSortStrategy
+{
+    ByBox,
+    RecommendedArmFirst
+};
+
 struct TableSort
 {
-    std::map<std::string, std::string> arm_by_object;
-    std::string handoff_placement;
+    std::map<std::string, SortSkill> skills;
+    TableSortStrategy strategy = TableSortStrategy::ByBox;
 };
 
 struct Config
@@ -127,9 +142,12 @@ struct Config
     std::string instruction, navigation_result, completion_voice;
     std::string intent_reliable, intent_ack;
     std::string cmd_vel_topic;
-    std::string hand_dispatch_mode;
+    uint8_t grasp_retract_pose = 1;
+    uint8_t sort_mode = 0;
+    bool allow_grasp_failure = false;
     bool receive_instruction, execute;
     std::map<std::string, std::string> result_voice;
+    std::map<std::string, std::string> object_labels, object_aliases, box_arms;
     double rpc_timeout, navigation_timeout, action_timeout, detection_timeout;
     double grasp_timeout, place_timeout;
     std::map<std::string, Waypoint> waypoints;
@@ -143,6 +161,21 @@ struct Config
     bool needs_finish_loop = false;
     bool needs_cmd_vel = false;
 };
+
+inline std::string ObjectClass(const Config & config, const std::string & value)
+{
+    const auto alias = config.object_aliases.find(value);
+    return alias == config.object_aliases.end() ? value : alias->second;
+}
+
+inline const std::string & PlacementArm(const Config & config, const std::string & location,
+                                        const std::string & fallback)
+{
+    if (location == "box" || location == "hand") return fallback;
+    const auto arm = config.box_arms.find(location);
+    if (arm == config.box_arms.end()) throw std::runtime_error("box_arms 未配置箱位：" + location);
+    return arm->second;
+}
 
 struct Plan
 {
@@ -183,6 +216,7 @@ inline std::optional<Plan> Resolve(const Json & payload, const Config & config)
             fields[field] = value.is_null() && std::string_view(field) != "action" ?
                 Keyword{} : Keyword{Normalize(value, field)};
         }
+        if (auto & object = fields.at("object"); object) object = ObjectClass(config, *object);
         const Rule * best = nullptr;
         for (const auto & rule : config.rules) {
             const auto matches = std::all_of(rule.match.begin(), rule.match.end(),
@@ -190,24 +224,35 @@ inline std::optional<Plan> Resolve(const Json & payload, const Config & config)
             if (matches && (!best || rule.match.size() > best->match.size())) best = &rule;
         }
         if (!best) throw std::runtime_error("任务无匹配规则：" + task.dump());
+        const auto first_step = plan.steps.size();
         for (auto step : best->steps) {
             if (step.kind == "grasp" && step.target == "match") {
                 const auto & object = fields.at("object");
                 if (!object) throw std::runtime_error("抓取步骤需要指令提供 object：" + task.dump());
                 step.target = *object;
             }
-            if (config.execute) {
-                const auto require_placement = [&](const std::string & name, bool allow_default) {
-                    const auto & target = config.placements.at(name);
-                    if (allow_default && target.value("use_default", false)) return;
-                    if (!target.contains("position") || target.at("position").is_null())
-                        throw std::runtime_error(name + ".position 必须填写三维坐标 [x, y, z]");
-                };
-                if (step.kind == "place") require_placement(step.target, true);
-                if (step.kind == "organize_table") require_placement(config.table_sort->handoff_placement, false);
-                if (step.kind == "sort") {
-                    for (const auto & entry : config.sort_skills) require_placement(entry.second.placement, true);
+            if (step.kind == "place" || step.kind == "sort" || step.kind == "organize_table") {
+                if (task.contains("place_location")) {
+                    step.place_location = Normalize(task.at("place_location"), "place_location");
+                    if (!IsPlaceLocation(step.place_location))
+                        throw std::runtime_error("无效的 place_location：" + step.place_location);
+                } else if (const auto & location = fields.at("location"); location && IsPlaceLocation(*location)) {
+                    step.place_location = *location;
                 }
+            }
+            if ((step.kind == "sort" || step.kind == "organize_table") && !step.place_location.empty()) {
+                if (step.kind == "organize_table" && step.place_location == "hand")
+                    throw std::runtime_error("茶几整理需要放置箱位");
+                PlacementArm(config, step.place_location, step.arm);
+            }
+            if (step.kind == "place") {
+                const auto location = step.place_location.empty() ?
+                    config.placements.at(step.target).at("place_location").get<std::string>() : step.place_location;
+                const auto arm = PlacementArm(config, location, step.arm);
+                auto grasp = std::find_if(plan.steps.rbegin(), std::make_reverse_iterator(plan.steps.begin() + first_step),
+                    [&](const auto & previous) { return previous.kind == "grasp" && previous.arm == step.arm; });
+                if (grasp != std::make_reverse_iterator(plan.steps.begin() + first_step)) grasp->arm = arm;
+                step.arm = arm;
             }
             plan.steps.push_back(std::move(step));
         }
@@ -242,14 +287,21 @@ inline std::string Placement(const Config & config, const Json & value)
 inline TableSort ReadTableSort(const Config & config, const Json & spec)
 {
     TableSort table;
-    table.handoff_placement = Placement(config, spec.at("handoff_placement"));
+    const auto strategy = Normalize(spec.value("strategy", Json("by_box")), "table_sort.strategy");
+    if (strategy == "recommended_arm_first") table.strategy = TableSortStrategy::RecommendedArmFirst;
+    else if (strategy != "by_box") throw std::runtime_error("无效的 table_sort.strategy：" + strategy);
     const auto & bins = spec.at("bins");
     if (!bins.is_object() || bins.size() != 2 || !bins.contains("left") || !bins.contains("right"))
         throw std::runtime_error("table_sort.bins 必须包含 left 和 right");
-    for (const auto & [arm, objects] : bins.items()) {
+    for (const auto & [arm, bin] : bins.items()) {
+        const auto location = bin.is_array() ? std::string("box") :
+            Normalize(bin.value("place_location", Json("box")), "place_location");
+        if (!IsPlaceLocation(location) || location == "hand" || PlacementArm(config, location, arm) != arm)
+            throw std::runtime_error("茶几箱位与手臂配置不一致：" + location + "/" + arm);
+        const auto & objects = bin.is_array() ? bin : bin.at("objects");
         if (!objects.is_array()) throw std::runtime_error(arm + " 的物品类别必须是数组");
         for (const auto & object : objects) {
-            if (!table.arm_by_object.emplace(Normalize(object, "类别"), arm).second)
+            if (!table.skills.emplace(ObjectClass(config, Normalize(object, "类别")), SortSkill{location, arm}).second)
                 throw std::runtime_error("物品类别重复配置：" + object.dump());
         }
     }
@@ -260,48 +312,14 @@ inline Json PlacePayload(const Json & spec, const std::string & name)
 {
     if (!spec.is_object()) throw std::runtime_error(name + " 必须为对象");
     for (const auto & entry : spec.items()) {
-        const auto & field = entry.key();
-        if (field != "position" && field != "orientation" && field != "hold_sec" && field != "frame_id" &&
-            field != "use_default")
-            throw std::runtime_error(name + " 的放置字段无效：" + field);
+        if (entry.key() != "place_location" && entry.key() != "put_type")
+            throw std::runtime_error(name + " 的放置字段无效：" + entry.key());
     }
-    auto result = Json::object();
-    if (spec.value("use_default", false)) {
-        if (spec.contains("position") || spec.contains("orientation") || spec.contains("frame_id"))
-            throw std::runtime_error(name + ".use_default 不能与末端位姿字段同时配置");
-        result["use_default"] = true;
-    } else {
-        const auto & position = spec.at("position");
-        result["position"] = nullptr;
-        if (position.is_array() && position.size() == 3) {
-            result["position"] = Json::array();
-            for (const auto & coordinate : position)
-                result["position"].push_back(Number(coordinate, name + ".position", 1e6));
-        } else if (!position.is_null()) {
-            throw std::runtime_error(name + ".position 必须填写三维坐标 [x, y, z]");
-        }
-    }
-    if (spec.contains("orientation")) {
-        const auto & orientation = spec.at("orientation");
-        if (!orientation.is_array() || orientation.size() != 4)
-            throw std::runtime_error(name + ".orientation 必须为四元数 [qx, qy, qz, qw]");
-        auto values = Json::array();
-        bool nonzero = false;
-        for (const auto & component : orientation) {
-            const auto value = Number(component, name + ".orientation", 1.0);
-            values.push_back(value);
-            nonzero = nonzero || value != 0;
-        }
-        if (!nonzero) throw std::runtime_error(name + ".orientation 不能全为零");
-        result["orientation"] = std::move(values);
-    }
-    if (spec.contains("hold_sec")) {
-        const auto duration = Number(spec.at("hold_sec"), name + ".hold_sec", std::numeric_limits<double>::max());
-        if (duration < 0) throw std::runtime_error(name + ".hold_sec 不能为负");
-        result["hold_sec"] = duration;
-    }
-    if (spec.contains("frame_id")) result["frame_id"] = Text(spec.at("frame_id"), name + ".frame_id");
-    return result;
+    const auto location = Normalize(spec.value("place_location", Json("box")), name + ".place_location");
+    const auto type = spec.value("put_type", Json(1));
+    if (!IsPlaceLocation(location) || !type.is_number_integer() || (type != 1 && type != 2))
+        throw std::runtime_error(name + " 的放置位置或释放方式无效");
+    return {{"place_location", location}, {"put_type", type}};
 }
 
 inline std::map<std::string, std::string> LoadResultVoice(const Json & spec)
@@ -356,9 +374,36 @@ inline Config LoadConfig(const std::string & path)
     config.detection_timeout = Timeout(root, "detection_timeout_s", 10, 60);
     config.grasp_timeout = Timeout(root, "grasp_timeout_s", 60, 900);
     config.place_timeout = Timeout(root, "place_timeout_s", 30, 900);
-    config.hand_dispatch_mode = root.value("hand_dispatch_mode", std::string("cancel_then_send"));
-    if (config.hand_dispatch_mode != "cancel_then_send" && config.hand_dispatch_mode != "force_direct")
-        throw std::invalid_argument("hand_dispatch_mode 须为 cancel_then_send 或 force_direct");
+    const auto retract = root.value("grasp_retract_pose", Json(1));
+    if (!retract.is_number_integer() || (retract != 1 && retract != 2))
+        throw std::invalid_argument("grasp_retract_pose 须为 1 或 2");
+    config.grasp_retract_pose = retract.get<uint8_t>();
+    config.allow_grasp_failure = root.value("allow_grasp_failure", false);
+    const auto sort_mode = root.value("sort_mode", Json(0));
+    if (!sort_mode.is_number_integer() || sort_mode < 0 || sort_mode > 3)
+        throw std::runtime_error("sort_mode 须为 0 至 3");
+    config.sort_mode = sort_mode.get<uint8_t>();
+    const auto labels = root.value("object_labels", Json::object());
+    if (!labels.is_object()) throw std::runtime_error("object_labels 必须为对象");
+    for (const auto & [key, value] : labels.items()) {
+        const auto object_class = Normalize(key, "英文类别");
+        const auto label = Text(value, "物品名称");
+        const auto alias = Normalize(label, "物品名称");
+        if (object_class != key || !config.object_labels.emplace(key, label).second ||
+            !config.object_aliases.emplace(alias, key).second)
+            throw std::runtime_error("物品类别或名称无效或重复：" + key);
+    }
+    for (const auto & [alias, object_class] : config.object_aliases) {
+        if (alias != object_class && config.object_labels.count(alias))
+            throw std::runtime_error("物品名称与英文类别冲突：" + alias);
+    }
+    const auto box_arms = root.value("box_arms", Json::object());
+    if (!box_arms.is_object()) throw std::runtime_error("box_arms 必须为对象");
+    for (const auto & [box, arm] : box_arms.items()) {
+        if (box != "blue_box" && box != "yellow_box" && box != "green_box")
+            throw std::runtime_error("box_arms 中的箱位无效：" + box);
+        config.box_arms.emplace(box, Arm(arm));
+    }
 
     const auto topics = root.value("topics", Json::object());
     if (!topics.is_object()) throw std::runtime_error("topics 必须为对象");
@@ -405,7 +450,8 @@ inline Config LoadConfig(const std::string & path)
             if (aliases.empty()) throw std::runtime_error("关键词不能为空：" + field);
             for (const auto & alias : aliases)
                 rule.match[field].insert(alias.is_null() && field != "action" ?
-                    Keyword{} : Keyword{Normalize(alias, field)});
+                    Keyword{} : Keyword{field == "object" ? ObjectClass(config, Normalize(alias, field)) :
+                        Normalize(alias, field)});
         }
         for (const auto & other : config.rules) {
             if (other.match.size() != rule.match.size()) continue;
@@ -471,7 +517,7 @@ inline Config LoadConfig(const std::string & path)
                 rule.steps.push_back(ModelStep(spec, config.execute, false));
             } else if (kind == "grasp" && spec.size() == 2u + spec.contains("model") + spec.contains("arm")) {
                 const auto arm = Arm(spec.value("arm", Json(default_arm)));
-                const auto object = SiteValue(spec.at("object"), "object", config.execute);
+                const auto object = ObjectClass(config, SiteValue(spec.at("object"), "object", config.execute));
                 const auto model = spec.contains("model") ? SiteValue(spec.at("model"), "grasp.model", config.execute) :
                     std::string{};
                 Step step{kind, object, {}, model, arm};
@@ -507,7 +553,7 @@ inline Config LoadConfig(const std::string & path)
             spec.size() != 1u + spec.contains("arm") + spec.contains("object"))
             throw std::runtime_error("需要 placement 和可选 arm：" + name);
         const SortSkill skill{Placement(config, spec.at("placement")), Arm(spec.value("arm", Json(default_arm)))};
-        if (!config.sort_skills.emplace(Normalize(name, "类别"), skill).second)
+        if (!config.sort_skills.emplace(ObjectClass(config, Normalize(name, "类别")), skill).second)
             throw std::runtime_error("检测类别重复：" + name);
     }
     if (!config.sort_skills.empty() && !config.sort_models.empty())

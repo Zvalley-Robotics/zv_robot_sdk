@@ -1,11 +1,13 @@
 {
   "topics": {
     "instruction": "/robot/task/instruction",
-    "navigation_result": "/rpc/slam/response",
-    "detection_trigger": "/yolo_obb/object/detect",
-    "detection_result": "/yolo_obb/object/result"
+    "navigation_result": "/rpc/slam/response"
   },
   "execute": false,
+  "object_labels": {
+    "water": "矿泉水",
+    "tea_pi": "茶π"
+  },
   "rpc_timeout_s": 3,
   "navigation_timeout_s": 120,
   "action_timeout_s": 30,
@@ -48,7 +50,7 @@
       ]
     },
     {
-      "match": {"action": ["fetch", "拿"], "object": ["drink", "饮料"], "location": null},
+      "match": {"action": ["fetch", "拿"], "object": ["tea_pi", "drink", "饮料"], "location": null},
       "steps": [
         {"type": "navigate", "waypoint": "饮品取用点"},
         {"type": "model", "model": "REPLACE_WITH_FETCH_DRINK_MODEL"}
@@ -79,6 +81,6 @@
   ],
   "sort_models": {
     "water": {"model": "REPLACE_WITH_SORT_WATER_MODEL", "return_model": "REPLACE_WITH_NAVIGATION_MODEL"},
-    "drink": {"model": "REPLACE_WITH_SORT_DRINK_MODEL", "return_model": "REPLACE_WITH_NAVIGATION_MODEL"}
+    "tea_pi": {"model": "REPLACE_WITH_SORT_DRINK_MODEL", "return_model": "REPLACE_WITH_NAVIGATION_MODEL"}
   }
 }

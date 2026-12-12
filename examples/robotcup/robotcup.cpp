@@ -29,24 +29,15 @@ using namespace robotcup;
 using namespace std::chrono_literals;
 using zv::robot::ChannelPublisher;
 using zv::robot::ChannelSubscriber;
-using zv::robot::DetectedObject;
+using zv::robot::HandSequenceItem;
 using zv::robot::Response_;
 using Instruction = std_msgs::msg::dds_::String_;
 using Twist = geometry_msgs::msg::dds_::Twist_;
 
-enum class SkillResultCode : int32_t { Success = 0, Unreachable = -1, Failed = -2 };
-
-struct SortCheck
-{
-    std::string category;
-    size_t max_remaining;
-};
-
 struct Inventory
 {
     bool ready = false;
-    std::deque<DetectedObject> remaining;
-    std::optional<SortCheck> check;
+    std::vector<HandSequenceItem> identified;
 };
 
 void Emit(const char * status, Json fields = Json::object())
@@ -102,16 +93,23 @@ public:
         hand_skill_.Init();
     }
 
-    void Grasp(const std::string & object, const std::string & arm, const std::string & model = {})
+    bool Grasp(const std::string & object, const std::string & arm, const Json & event_id,
+               const std::string & model = {})
     {
         if (!model.empty() && ActiveModel() != model) Model({"model", model, {}});
         const auto code = RequestGrasp(object, arm);
-        CheckCode(static_cast<int32_t>(code), "抓取 " + arm + " " + object);
+        if (code == 0) return true;
+        if (config_.allow_grasp_failure && (code == 10 || code == 11 || code == 12)) {
+            Emit("grasp_failed_skipped", {{"event_id", event_id}, {"object", object}, {"arm", arm}, {"code", code}});
+            return false;
+        }
+        CheckCode(code, "抓取 " + arm + " " + object);
+        return false;
     }
 
-    void Place(const std::string & placement, const std::string & arm)
+    void Place(const std::string & placement, const std::string & arm, const std::string & location = {})
     {
-        PlaceTarget(config_.placements.at(placement), arm);
+        PlaceTarget(config_.placements.at(placement), arm, location);
     }
 
     void Navigate(const std::string & name)
@@ -237,84 +235,120 @@ public:
         throw std::runtime_error("FinishLoop ACK 未接受，request_id=" + request_id + "，" + ack->detail_());
     }
 
-    std::vector<DetectedObject> Detect()
+    std::vector<HandSequenceItem> Detect()
+    {
+        std::vector<std::string> classes;
+        for (const auto & item : config_.object_labels) classes.push_back(item.first);
+        return Detect(classes);
+    }
+
+    std::vector<HandSequenceItem> Detect(const std::vector<std::string> & classes)
     {
         PrepareSkillRpc(config_.detection_timeout);
-        return hand_skill_.DetectObjects(config_.detection_timeout);
+        return hand_skill_.SequenceObjects(config_.detection_timeout, classes, config_.sort_mode);
     }
 
-    void OrganizeTable(const Json & event_id)
+    void OrganizeTable(const Json & event_id, const std::string & place_location)
     {
+        struct BoxGroup
+        {
+            std::string location;
+            std::string arm;
+            bool deferred;
+            std::vector<std::string> objects;
+        };
+
         const auto & table = *config_.table_sort;
-        const auto objects = Detect();
-        size_t placed = 0;
+        const auto objects = Detect({});
+        std::vector<BoxGroup> groups;
+        size_t matched = 0;
         for (const auto & object : objects) {
-            const auto bin = table.arm_by_object.find(Normalize(object.name, "检测类别"));
-            if (bin == table.arm_by_object.end()) continue;
-            const auto & arm = bin->second;
-            Emit("table_item", {{"event_id", event_id}, {"object", object.name}, {"bin", arm}, {"arm", arm}});
-            const auto outcome = RequestGrasp(object.name, arm);
-            if (outcome == SkillResultCode::Unreachable) {
-                const std::string alternate = arm == "left" ? "right" : "left";
-                Emit("table_handoff", {{"event_id", event_id}, {"object", object.name},
-                    {"arm", alternate}, {"placement", table.handoff_placement}});
-                Grasp(object.name, alternate);
-                Place(table.handoff_placement, alternate);
-                if (Count(Detect(), bin->first) != 1)
-                    throw std::runtime_error("中转后无法唯一识别待抓物品：" + object.name);
-                Grasp(object.name, arm);
-            } else if (outcome != SkillResultCode::Success) {
-                throw std::runtime_error("茶几物品抓取失败：" + object.name + "，结果码 " +
-                    std::to_string(static_cast<int32_t>(outcome)));
-            }
-            PlaceTarget(Json{{"use_default", true}}, arm);
-            ++placed;
+            const auto entry = table.skills.find(Normalize(object.class_name, "检测类别"));
+            if (entry == table.skills.end()) continue;
+            const auto & skill = entry->second;
+            const auto & location = place_location.empty() ? skill.placement : place_location;
+            const auto & arm = PlacementArm(config_, location, skill.arm);
+            const auto target_arm = arm == "left" ? 1 : 2;
+            const bool deferred = table.strategy == TableSortStrategy::RecommendedArmFirst &&
+                                  object.recommended_arm != target_arm;
+            auto group = std::find_if(groups.begin(), groups.end(), [&](const auto & candidate) {
+                return candidate.location == location && candidate.arm == arm && candidate.deferred == deferred;
+            });
+            if (group == groups.end()) groups.push_back({location, arm, deferred, {entry->first}});
+            else group->objects.push_back(entry->first);
+            ++matched;
         }
-        Emit("table_organized", {{"event_id", event_id}, {"detected", objects.size()}, {"placed", placed}});
+        std::stable_partition(groups.begin(), groups.end(), [](const auto & group) { return !group.deferred; });
+
+        size_t placed = 0;
+        size_t skipped = 0;
+        for (const auto & group : groups) {
+            const Json target{{"place_location", group.location}, {"put_type", 1}};
+            for (const auto & object : group.objects) {
+                Emit("table_item", {{"event_id", event_id}, {"object", object},
+                                    {"bin", group.location}, {"arm", group.arm}, {"deferred", group.deferred}});
+                if (!Grasp(object, group.arm, event_id)) {
+                    ++skipped;
+                    continue;
+                }
+                PlaceTarget(target, group.arm);
+                ++placed;
+            }
+        }
+        Emit("table_organized", {{"event_id", event_id}, {"detected", objects.size()}, {"matched", matched},
+                                 {"placed", placed}, {"grasp_skipped", skipped}});
     }
 
-    void Sort(Inventory & inventory, const Json & event_id)
+    void Sort(const Inventory & inventory, const Json & event_id, const std::string & place_location)
     {
-        if (config_.sort_skills.empty()) {
-            SortModels(inventory.remaining, event_id);
+        std::set<std::string> sample_classes;
+        for (const auto & sample : inventory.identified)
+            sample_classes.insert(Normalize(sample.class_name, "样品类别"));
+        if (sample_classes.empty()) throw std::runtime_error("未识别到待分拣的样品类别");
+
+        const std::vector<std::string> classes(sample_classes.begin(), sample_classes.end());
+        const auto visible = Detect(classes);
+        std::vector<HandSequenceItem> ordered;
+        for (const auto & object : visible) {
+            if (sample_classes.count(Normalize(object.class_name, "检测类别")))
+                ordered.push_back(object);
+        }
+        if (ordered.empty()) {
+            Emit("sort_no_match", {{"event_id", event_id}, {"sample_classes", classes}});
             return;
         }
-        for (const auto & object : inventory.remaining) {
-            if (!config_.sort_skills.count(Normalize(object.name, "检测类别")))
-                throw std::runtime_error("缺少类别的抓放配置：" + object.name);
+        if (config_.sort_skills.empty()) {
+            SortModels(ordered, event_id);
+            return;
         }
-        auto visible = Detect();
-        VerifySort(inventory, visible, event_id);
-        while (!inventory.remaining.empty()) {
-            const auto & object = inventory.remaining.front();
-            const auto key = Normalize(object.name, "检测类别");
-            const auto count = Count(visible, key);
-            if (count == 0) throw std::runtime_error("分拣工位未检测到待拣物品：" + object.name);
+        for (const auto & object : ordered) {
+            if (!config_.sort_skills.count(Normalize(object.class_name, "检测类别")))
+                throw std::runtime_error("缺少类别的抓放配置：" + object.class_name);
+        }
+        for (const auto & object : ordered) {
+            const auto key = Normalize(object.class_name, "检测类别");
             const auto & skill = config_.sort_skills.at(key);
-            Emit("sort_item", {{"event_id", event_id}, {"name", object.name},
-                {"object", object.name}, {"placement", skill.placement},
-                {"arm", skill.arm}});
-            Grasp(object.name, skill.arm);
-            Place(skill.placement, skill.arm);
-            // 抓放已成功，下次重跑只复检这件物品，不重复抓放。
-            inventory.check = SortCheck{key, count - 1};
-            inventory.remaining.pop_front();
-            visible = Detect();
-            VerifySort(inventory, visible, event_id);
+            const auto & target = config_.placements.at(skill.placement);
+            const auto location = place_location.empty() ? target.at("place_location").get<std::string>() : place_location;
+            const auto & arm = PlacementArm(config_, location, skill.arm);
+            Emit("sort_item", {{"event_id", event_id}, {"name", object.class_name},
+                {"object", object.class_name}, {"placement", location}, {"arm", arm}});
+            if (!Grasp(key, arm, event_id)) continue;
+            PlaceTarget(target, arm, location);
         }
     }
 
-    void SortModels(const std::deque<DetectedObject> & objects, const Json & event_id)
+    void SortModels(const std::vector<HandSequenceItem> & objects, const Json & event_id)
     {
         std::vector<const Step *> steps;
         for (const auto & object : objects) {
-            const auto item = config_.sort_models.find(Normalize(object.name, "检测类别"));
-            if (item == config_.sort_models.end()) throw std::runtime_error("缺少类别的分拣模型：" + object.name);
+            const auto item = config_.sort_models.find(Normalize(object.class_name, "检测类别"));
+            if (item == config_.sort_models.end()) throw std::runtime_error("缺少类别的分拣模型：" + object.class_name);
             steps.push_back(&item->second);
         }
         for (size_t i = 0; i < objects.size(); ++i) {
-            Emit("sort_item", {{"event_id", event_id}, {"name", objects[i].name},
-                {"child_frame_id", objects[i].child_frame_id}, {"model", steps[i]->target}});
+            Emit("sort_item", {{"event_id", event_id}, {"name", objects[i].class_name},
+                {"child_frame_id", objects[i].instance_id}, {"model", steps[i]->target}});
             Model(*steps[i]);
         }
     }
@@ -337,7 +371,7 @@ public:
         Speak(event_id, text, "result_voice");
     }
 
-    void SpeakDetectionResult(const Json & event_id, const std::vector<DetectedObject> & objects)
+    void SpeakDetectionResult(const Json & event_id, const std::vector<HandSequenceItem> & objects)
     {
         if (objects.empty()) {
             SpeakResult(event_id, "detect_empty");
@@ -347,7 +381,8 @@ public:
         std::string names;
         for (size_t i = 0; i < objects.size(); ++i) {
             if (i != 0) names += "、";
-            names += objects[i].name;
+            const auto label = config_.object_labels.find(objects[i].class_name);
+            names += label == config_.object_labels.end() ? objects[i].class_name : label->second;
         }
         SpeakResult(event_id, "detect_success", "{objects}", names);
     }
@@ -377,40 +412,21 @@ private:
         hand_skill_.SetTimeout(static_cast<float>(timeout + config_.rpc_timeout + 1.0));
     }
 
-    SkillResultCode RequestGrasp(const std::string & object, const std::string & arm)
+    int32_t RequestGrasp(const std::string & object, const std::string & arm)
     {
-        if (Normalize(object, "抓取对象") == "stop")
-            throw std::runtime_error("stop 为技能停止命令");
         PrepareSkillRpc(config_.grasp_timeout);
         std::string data;
-        return static_cast<SkillResultCode>(
-            hand_skill_.Grasp(arm, object, config_.grasp_timeout, data, config_.hand_dispatch_mode));
+        return hand_skill_.Grasp(arm, object, config_.grasp_timeout, data, config_.grasp_retract_pose);
     }
 
-    void PlaceTarget(const Json & target, const std::string & arm)
+    void PlaceTarget(const Json & target, const std::string & arm, const std::string & location = {})
     {
         PrepareSkillRpc(config_.place_timeout);
         std::string data;
-        const auto code = hand_skill_.Place(arm, target, config_.place_timeout, data, config_.hand_dispatch_mode);
+        const auto place_location = location.empty() ? target.at("place_location").get<std::string>() : location;
+        const auto code = hand_skill_.Place(arm, place_location, config_.place_timeout, data,
+                                           target.at("put_type").get<uint8_t>());
         CheckCode(code, "放置 " + arm + " " + data);
-    }
-
-    static size_t Count(const std::vector<DetectedObject> & visible, const std::string & category)
-    {
-        return std::count_if(visible.begin(), visible.end(), [&](const auto & object) {
-            return Normalize(object.name, "检测类别") == category;
-        });
-    }
-
-    static void VerifySort(Inventory & inventory, const std::vector<DetectedObject> & visible, const Json & event_id)
-    {
-        if (!inventory.check) return;
-        const auto & check = *inventory.check;
-        const auto remaining = Count(visible, check.category);
-        if (remaining > check.max_remaining)
-            throw std::runtime_error("分拣复检未通过，待拣区域类别数量未减少：" + check.category);
-        Emit("sort_verified", {{"event_id", event_id}, {"object", check.category}, {"visible_count", remaining}});
-        inventory.check.reset();
     }
 
     static void CheckCode(int code, const std::string & operation)
@@ -441,6 +457,7 @@ private:
 
 void RunPlan(const Plan & plan, RobotActions * actions, Inventory & inventory, bool announce = true)
 {
+    std::set<std::string> failed_grasps;
     ValidateOrder(plan.steps, inventory.ready);
     size_t index = 0;
     for (const auto & step : plan.steps) {
@@ -470,24 +487,30 @@ void RunPlan(const Plan & plan, RobotActions * actions, Inventory & inventory, b
         else if (step.kind == "model") actions->Model(step);
         else if (step.kind == "finish_loop") actions->FinishLoop(plan.event_id);
         else if (step.kind == "grasp") {
-            if (step.grasp_identified && (!inventory.ready || inventory.remaining.size() != 1)) {
+            if (step.grasp_identified && (!inventory.ready || inventory.identified.size() != 1)) {
                 actions->SpeakResult(plan.event_id, "grasp_skipped");
                 throw std::runtime_error("按识别清单抓取需要恰好一件物品，当前数量：" +
-                    std::to_string(inventory.remaining.size()));
+                    std::to_string(inventory.identified.size()));
             }
-            const auto & object = step.grasp_identified ? inventory.remaining.front().name : step.target;
+            const auto & object = step.grasp_identified ? inventory.identified.front().class_name : step.target;
             if (step.grasp_identified)
                 Emit("grasp_identified", {{"event_id", plan.event_id}, {"object", object}, {"arm", step.arm}});
+            bool grasped = false;
             try {
-                actions->Grasp(object, step.arm, step.grasp_model);
+                grasped = actions->Grasp(object, step.arm, plan.event_id, step.grasp_model);
             } catch (const std::exception &) {
                 actions->SpeakResult(plan.event_id, "grasp_failed", "{object}", object);
                 throw;
             }
-            actions->SpeakResult(plan.event_id, "grasp_success", "{object}", object);
+            if (grasped) failed_grasps.erase(step.arm);
+            else failed_grasps.insert(step.arm);
+            actions->SpeakResult(plan.event_id, grasped ? "grasp_success" : "grasp_failed", "{object}", object);
             if (step.grasp_identified) inventory = {};
-        } else if (step.kind == "place") actions->Place(step.target, step.arm);
-        else if (step.kind == "organize_table") actions->OrganizeTable(plan.event_id);
+        } else if (step.kind == "place") {
+            if (failed_grasps.erase(step.arm) == 0) actions->Place(step.target, step.arm, step.place_location);
+            else Emit("place_skipped", {{"event_id", plan.event_id}, {"placement", step.target}, {"arm", step.arm}});
+        }
+        else if (step.kind == "organize_table") actions->OrganizeTable(plan.event_id, step.place_location);
         else if (step.kind == "detect" || step.kind == "identify") {
             if (step.kind == "identify") inventory = {};
             const auto detect = [&] {
@@ -512,16 +535,16 @@ void RunPlan(const Plan & plan, RobotActions * actions, Inventory & inventory, b
             }
             auto detected = Json::array();
             for (const auto & object : objects)
-                detected.push_back({{"name", object.name}, {"child_frame_id", object.child_frame_id}});
+                detected.push_back({{"name", object.class_name}, {"child_frame_id", object.instance_id}});
             Emit("detected", {{"event_id", plan.event_id}, {"objects", detected}});
             actions->SpeakDetectionResult(plan.event_id, objects);
             if (objects.empty()) throw std::runtime_error("未识别到物品");
             if (step.kind == "identify") {
-                inventory.remaining.assign(objects.begin(), objects.end());
+                inventory.identified = std::move(objects);
                 inventory.ready = true;
             }
         } else {
-            actions->Sort(inventory, plan.event_id);
+            actions->Sort(inventory, plan.event_id, step.place_location);
             inventory = {};
         }
     }

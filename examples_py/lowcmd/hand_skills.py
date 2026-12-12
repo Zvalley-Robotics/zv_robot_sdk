@@ -128,9 +128,14 @@ def run_skill(zv, args, timeout):
         return 0
 
     if args.command == "grasp":
-        code, data = client.Grasp(args.hand.lower(), args.object, timeout, args.dispatch_mode)
+        code, data = client.Grasp(args.hand.lower(), args.object, timeout, args.retract_pose)
     elif args.command == "place":
-        code, data = client.Place(args.hand.lower(), args.place_target, timeout, args.dispatch_mode)
+        code, data = client.Place((args.hand or "Auto").lower(), args.place_location, timeout, args.put_type)
+    elif args.command == "seq":
+        target_classes = json.loads(args.target_classes)
+        if not isinstance(target_classes, list) or not all(isinstance(value, str) for value in target_classes):
+            raise ValueError("--target_classes 必须是字符串 JSON 数组")
+        code, data = client.Sequence(target_classes, timeout, args.sort_mode)
     elif args.command == "set_positions_rpc":
         if args.preset is not None:
             code, data = client.SetPreset(args.hand.lower(), args.preset)
@@ -147,7 +152,7 @@ def run_skill(zv, args, timeout):
         result = {}
     result["code"] = code
     if code != 0 and "error" not in result and "message" not in result:
-        result["error"] = {-1: "抓取目标不可达", -2: "技能执行失败"}.get(code, "技能 RPC 失败")
+        result["error"] = {11: "目标不可达", -2: "技能执行失败"}.get(code, "技能 RPC 失败")
     emit(result)
     return 0 if code == 0 else 1
 
@@ -156,8 +161,8 @@ def main():
     parser = dds_options.parser(__doc__)
     parser.add_argument("--command", required=True,
                         choices=("state", "monitor_positions", "set_positions", "set_positions_rpc",
-                                 "grasp", "place", "ik", "detect", "tf"), help="执行的手部命令")
-    parser.add_argument("--hand", choices=("Left", "Right"), help="选择左手或右手")
+                                 "grasp", "place", "seq", "ik", "detect", "tf"), help="执行的手部命令")
+    parser.add_argument("--hand", choices=("Auto", "Left", "Right"), help="选择左手或右手，放置允许自动选择")
     parser.add_argument("--positions", help="Revo2 六路目标位置，逗号分隔的 0～1000 整数")
     parser.add_argument("--preset", choices=("file_open", "five_close", "three_open", "three_close"),
                         help="手型预设，仅适用于 set_positions_rpc，与 --positions 二选一")
@@ -165,13 +170,15 @@ def main():
     parser.add_argument("--orientation", help="IK 目标姿态四元数 x,y,z,w")
     parser.add_argument("--frame", default="torso_link", help="IK 目标参考坐标系")
     parser.add_argument("--object", help="要抓取的物品类别，例如 orange")
-    parser.add_argument("--dispatch_mode", choices=("cancel_then_send", "force_direct"), default="cancel_then_send",
-                        help="抓放发送方式，默认取消并收尾后再发，也可强制直发")
-    parser.add_argument("--place_target", help='放置目标 JSON，例如 {"use_default":true}，也可指定坐标、姿态及保持时间')
+    parser.add_argument("--retract_pose", type=int, choices=(1, 2), default=1, help="抓取后 1 下垂，2 抬臂")
+    parser.add_argument("--place_location", choices=("box", "blue_box", "yellow_box", "green_box", "hand"))
+    parser.add_argument("--put_type", type=int, choices=(1, 2), default=1, help="1 即时放置，2 等待触发")
+    parser.add_argument("--target_classes", default="[]", help="排序类别的 JSON 字符串数组，空数组排序全部")
+    parser.add_argument("--sort_mode", type=int, choices=(0, 1, 2, 3), default=0)
     parser.add_argument("--target_frame", help="TF 目标参考坐标系")
     parser.add_argument("--source_frame", help="待转换的 TF 源坐标系")
     parser.add_argument("--timeout_ms", type=integer(1, 900000),
-                        help="超时毫秒数，默认抓取 60000、放置 30000、检测 5000，其余 3000")
+                        help="超时毫秒数，默认抓取 60000、放置 30000、检测和排序 5000，其余 3000")
     parser.add_argument("--max_age_ms", type=integer(1, 60000), default=1000, help="数据有效期，单位为毫秒")
     parser.add_argument("--count", type=integer(0, 1000000), default=1, help="适用于 state、monitor_positions，0 表示持续输出")
     parser.add_argument("--period_ms", type=integer(10, 60000), default=200, help="位置输出间隔，单位为毫秒")
@@ -180,13 +187,15 @@ def main():
         return 0
     args = parser.parse_args()
     if args.timeout_ms is None:
-        args.timeout_ms = {"grasp": 60000, "place": 30000, "detect": 5000}.get(args.command, 3000)
+        args.timeout_ms = {"grasp": 60000, "place": 30000, "detect": 5000, "seq": 5000}.get(args.command, 3000)
+    if args.hand == "Auto" and args.command != "place":
+        parser.error("--hand=Auto 仅适用于 place")
     if args.preset is not None and args.command != "set_positions_rpc":
         parser.error("--preset 仅适用于 set_positions_rpc")
     if args.command == "set_positions_rpc" and ((args.preset is None) == (args.positions is None)):
         parser.error("--preset 和 --positions 必须且只能指定一个")
     required = {"set_positions": ("hand", "positions"), "set_positions_rpc": ("hand",),
-                "grasp": ("hand", "object"), "place": ("hand", "place_target"),
+                "grasp": ("hand", "object"), "place": ("place_location",),
                 "ik": ("hand", "position", "orientation"),
                 "tf": ("target_frame", "source_frame")}
     for name in required.get(args.command, ()):

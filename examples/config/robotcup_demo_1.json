@@ -2,6 +2,14 @@
   "execute": true,
   "receive_instruction": true,
   "arm": "both",
+  "object_labels": {
+    "orange": "橙子",
+    "avocado": "牛油果",
+    "apple": "苹果",
+    "strawberry": "草莓",
+    "water": "矿泉水",
+    "tea_pi": "茶π"
+  },
   "completion_voice": "任务已完成",
   "grasp_timeout_s": 60,
   "place_timeout_s": 30,
@@ -14,11 +22,11 @@
     "交付点": {"scene_id": "xlc_gy", "navigation_model": "z01_pa_walk", "x": -0.5923, "y": -0.1926, "yaw": -2.9067}
   },
   "placements": {
-    "水交付点": {"use_default": true, "hold_sec": 0.5}
+    "水交付点": {"place_location": "hand", "put_type": 2}
   },
   "rules": [
     {
-      "match": {"action": ["fetch"], "object": ["orange", "water", "drink"], "location": [null]},
+      "match": {"action": ["fetch"], "object": ["orange", "water", "tea_pi"], "location": [null]},
       "steps": [
         {"type": "wait", "seconds": 2},
         {"type": "grasp", "object": "match", "model": "t4_balance", "arm": "right"},

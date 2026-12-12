@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """订阅 RobotCup 任务指令，按配置执行导航和运控步骤。"""
 
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 import json
 import math
@@ -106,6 +106,7 @@ class Step:
     retry_moves: tuple[Velocity, ...] = ()
     retry_settle_seconds: float = 0.0
     grasp_identified: bool = False
+    place_location: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,20 +123,18 @@ class SortSkill:
 
 @dataclass(frozen=True)
 class TableSort:
-    arm_by_object: dict[str, str]
-    handoff_placement: str
+    skills: dict[str, SortSkill]
+    strategy: str = "by_box"
 
 
 @dataclass
 class Inventory:
     ready: bool = False
-    remaining: deque = field(default_factory=deque)
-    check: tuple[str, int] | None = None
+    identified: list = field(default_factory=list)
 
     def clear(self):
         self.ready = False
-        self.remaining.clear()
-        self.check = None
+        self.identified.clear()
 
 
 @dataclass(frozen=True)
@@ -161,8 +160,16 @@ class Config:
     intent_ack_topic: str
     cmd_vel_topic: str
     result_voice: dict[str, str] = field(default_factory=dict)
-    hand_dispatch_mode: str = "cancel_then_send"
+    grasp_retract_pose: int = 1
+    allow_grasp_failure: bool = False
+    sort_mode: int = 0
+    object_labels: dict[str, str] = field(default_factory=dict)
+    object_aliases: dict[str, str] = field(default_factory=dict)
+    box_arms: dict[str, str] = field(default_factory=dict)
     startup_steps: tuple[Step, ...] = ()
+
+    def placement_arm(self, location, fallback):
+        return placement_arm(self.box_arms, location, fallback)
 
     def uses_step(self, kind):
         return any(step.kind == kind for rule in self.rules for step in rule.steps)
@@ -171,39 +178,25 @@ class Config:
     def needs_cmd_vel(self):
         return any(step.kind == "cmd_vel" or step.retry_moves for rule in self.rules for step in rule.steps)
 
+PLACE_LOCATIONS = {"box", "blue_box", "yellow_box", "green_box", "hand"}
+
+
+def placement_arm(box_arms, location, fallback):
+    if location in ("box", "hand"):
+        return fallback
+    if location not in box_arms:
+        raise ValueError(f"no arm configured for {location} in box_arms")
+    return box_arms[location]
+
+
 def place_payload(spec, name):
-    if not isinstance(spec, dict) or set(spec) - {"position", "orientation", "hold_sec", "frame_id", "use_default"}:
+    if not isinstance(spec, dict) or set(spec) - {"place_location", "put_type"}:
         raise ValueError(f"{name} has invalid placement fields")
-    use_default = spec.get("use_default", False)
-    if type(use_default) is not bool:
-        raise ValueError(f"{name}.use_default must be true or false")
-    if use_default:
-        if spec.keys() & {"position", "orientation", "frame_id"}:
-            raise ValueError(f"{name}.use_default cannot be combined with pose fields")
-        payload = {"use_default": True}
-    else:
-        position = spec["position"]
-        if isinstance(position, list) and len(position) == 3:
-            position = [number(coordinate, f"{name}.position", 1e6) for coordinate in position]
-        elif position is not None:
-            raise ValueError(f"{name}.position requires three coordinates [x, y, z]")
-        payload = {"position": position}
-    if "orientation" in spec:
-        orientation = spec["orientation"]
-        if not isinstance(orientation, list) or len(orientation) != 4:
-            raise ValueError(f"{name}.orientation must be [qx, qy, qz, qw]")
-        orientation = [number(component, f"{name}.orientation", 1.0) for component in orientation]
-        if not any(orientation):
-            raise ValueError(f"{name}.orientation must not be the zero quaternion")
-        payload["orientation"] = orientation
-    if "hold_sec" in spec:
-        hold = number(spec["hold_sec"], f"{name}.hold_sec", sys.float_info.max)
-        if hold < 0:
-            raise ValueError(f"{name}.hold_sec must be nonnegative")
-        payload["hold_sec"] = hold
-    if "frame_id" in spec:
-        payload["frame_id"] = text(spec["frame_id"], f"{name}.frame_id")
-    return payload
+    location = keyword(spec.get("place_location", "box"), f"{name}.place_location")
+    put_type = spec.get("put_type", 1)
+    if location not in PLACE_LOCATIONS or type(put_type) is not int or put_type not in (1, 2):
+        raise ValueError(f"{name} has invalid place_location or put_type")
+    return {"place_location": location, "put_type": put_type}
 
 
 def load_result_voice(spec):
@@ -249,9 +242,29 @@ def load_config(path):
     if voice is not None:
         voice = text(voice, "completion_voice")
     result_voice = load_result_voice(root.get("result_voice", False))
-    dispatch_mode = root.get("hand_dispatch_mode", "cancel_then_send")
-    if dispatch_mode not in ("cancel_then_send", "force_direct"):
-        raise ValueError("hand_dispatch_mode must be cancel_then_send or force_direct")
+    retract = root.get("grasp_retract_pose", 1)
+    if type(retract) is not int or retract not in (1, 2):
+        raise ValueError("grasp_retract_pose must be 1 or 2")
+    allow_grasp_failure = root.get("allow_grasp_failure", False)
+    if type(allow_grasp_failure) is not bool:
+        raise ValueError("allow_grasp_failure must be boolean")
+    sort_mode = root.get("sort_mode", 0)
+    if type(sort_mode) is not int or sort_mode not in range(4):
+        raise ValueError("sort_mode must be in 0..3")
+    object_labels = root.get("object_labels", {})
+    if not isinstance(object_labels, dict):
+        raise ValueError("object_labels must be an object")
+    object_aliases = {}
+    for key, label in object_labels.items():
+        alias = keyword(label, "object label")
+        if (keyword(key, "object class") != key or alias in object_aliases
+                or (alias != key and alias in object_labels)):
+            raise ValueError(f"invalid or duplicate object label: {key}")
+        object_aliases[alias] = key
+    box_arms = root.get("box_arms", {})
+    if not isinstance(box_arms, dict) or box_arms.keys() - (PLACE_LOCATIONS - {"box", "hand"}):
+        raise ValueError("box_arms must map colored boxes to their arms")
+    box_arms = {box: arm_name(arm) for box, arm in box_arms.items()}
 
     def site_value(value, name):
         value = text(value, name)
@@ -291,23 +304,36 @@ def load_config(path):
     table_sort = None
     if "table_sort" in root:
         table = root["table_sort"]
+        strategy = keyword(table.get("strategy", "by_box"), "table_sort.strategy")
+        if strategy not in ("by_box", "recommended_arm_first"):
+            raise ValueError(f"invalid table_sort.strategy: {strategy}")
         by_object = {}
         bins = table["bins"]
         if not isinstance(bins, dict) or bins.keys() != {"left", "right"}:
             raise ValueError("table_sort.bins must contain left and right")
-        for arm, objects in bins.items():
+        for arm, bin_spec in bins.items():
+            if isinstance(bin_spec, list):
+                location, objects = "box", bin_spec
+            else:
+                location = keyword(bin_spec.get("place_location", "box"), "place_location")
+                objects = bin_spec["objects"]
+            if (location not in PLACE_LOCATIONS - {"hand"}
+                    or placement_arm(box_arms, location, arm) != arm):
+                raise ValueError(f"box and arm do not match: {location}/{arm}")
             if not isinstance(objects, list):
                 raise ValueError(f"{arm}: object classes must be an array")
             for object_type in objects:
                 key = keyword(object_type, "object")
+                key = object_aliases.get(key, key)
                 if key in by_object:
                     raise ValueError(f"duplicate class across bins: {object_type}")
-                by_object[key] = arm
-        table_sort = TableSort(by_object, placement(table["handoff_placement"]))
+                by_object[key] = SortSkill(location, arm)
+        table_sort = TableSort(by_object, strategy)
 
     def grasp_step(spec):
         model = site_value(spec["model"], "grasp.model") if "model" in spec else None
         target = site_value(spec["object"], "object")
+        target = object_aliases.get(target, target)
         return Step("grasp", target, grasp_model=model, arm=arm_name(spec.get("arm", default_arm)),
                     grasp_identified=target == "identified")
 
@@ -323,6 +349,8 @@ def load_config(path):
                 raise ValueError(f"match.{field} requires at least one keyword")
             match[field] = frozenset(None if alias is None and field != "action" else keyword(alias, field)
                                      for alias in aliases)
+            if field == "object":
+                match[field] = frozenset(object_aliases.get(alias, alias) for alias in match[field])
         for rule in rules:
             if len(rule.match) == len(match) and all(
                     rule.match[field] & match[field] for field in rule.match.keys() & match.keys()):
@@ -401,6 +429,7 @@ def load_config(path):
     sort_skills = {}
     for name, spec in root.get("sort_skills", {}).items():
         target = keyword(name, "detected class")
+        target = object_aliases.get(target, target)
         if target in sort_skills or not {"placement"} <= spec.keys() <= {"object", "placement", "arm"}:
             raise ValueError(f"invalid or duplicate sorting skill: {name}")
         sort_skills[target] = SortSkill(placement(spec["placement"]), arm_name(spec.get("arm", default_arm)))
@@ -420,7 +449,8 @@ def load_config(path):
     config = Config(instruction, result, execute,
                     *timeouts, waypoints, placements, tuple(rules), sort_models,
                     sort_skills, table_sort, receive_instruction, voice, intent_reliable, intent_ack, cmd_vel,
-                    result_voice=result_voice, hand_dispatch_mode=dispatch_mode)
+                    result_voice=result_voice, grasp_retract_pose=retract, allow_grasp_failure=allow_grasp_failure,
+                    sort_mode=sort_mode, object_labels=object_labels, object_aliases=object_aliases, box_arms=box_arms)
     if "startup_tasks" in root or not receive_instruction:
         _, steps = resolve_tasks({"tasks": root["startup_tasks"]}, config)
         validate_order(steps, False)
@@ -453,35 +483,37 @@ def resolve_tasks(payload, config):
         for field in ("object", "location"):
             value = task.get(field)
             fields[field] = None if value is None else keyword(value, field)
+        fields["object"] = config.object_aliases.get(fields["object"], fields["object"])
         matches = [r for r in config.rules if all(fields[k] in aliases for k, aliases in r.match.items())]
         if not matches:
             raise ValueError(f"task {index} has no matching rule: {fields}")
+        first_step = len(steps)
         for step in max(matches, key=lambda r: len(r.match)).steps:
             if step.kind == "grasp" and step.target == "match":
                 if fields["object"] is None:
                     raise ValueError(f"task {index}: grasp requires an object from the instruction")
                 step = replace(step, target=fields["object"])
-            if config.execute:
-                validate_step_placements(step, config)
+            if step.kind in ("place", "sort", "organize_table"):
+                location = fields["location"] if fields["location"] in PLACE_LOCATIONS else None
+                if "place_location" in task:
+                    location = keyword(task["place_location"], "place_location")
+                    if location not in PLACE_LOCATIONS:
+                        raise ValueError(f"invalid place_location: {location}")
+                step = replace(step, place_location=location)
+            if step.kind in ("sort", "organize_table") and step.place_location:
+                if step.kind == "organize_table" and step.place_location == "hand":
+                    raise ValueError("table organization requires a box")
+                config.placement_arm(step.place_location, step.arm)
+            if step.kind == "place":
+                location = step.place_location or config.placements[step.target]["place_location"]
+                arm = config.placement_arm(location, step.arm)
+                for previous in range(len(steps) - 1, first_step - 1, -1):
+                    if steps[previous].kind == "grasp" and steps[previous].arm == step.arm:
+                        steps[previous] = replace(steps[previous], arm=arm)
+                        break
+                step = replace(step, arm=arm)
             steps.append(step)
     return event_id, steps
-
-
-def validate_step_placements(step, config):
-    if step.kind == "place":
-        names = (step.target,)
-    elif step.kind == "organize_table":
-        names = (config.table_sort.handoff_placement,)
-    elif step.kind == "sort":
-        names = (skill.placement for skill in config.sort_skills.values())
-    else:
-        return
-    for name in names:
-        target = config.placements[name]
-        if step.kind != "organize_table" and target.get("use_default", False):
-            continue
-        if target.get("position") is None:
-            raise ValueError(f"{name}.position requires three coordinates [x, y, z]")
 
 
 def validate_order(steps, has_inventory):
@@ -495,8 +527,7 @@ def validate_order(steps, has_inventory):
 
 
 SKILL_SUCCESS = 0
-SKILL_UNREACHABLE = -1
-SKILL_FAILED = -2
+SKIPPABLE_GRASP_ERRORS = {10, 11, 12}
 
 
 class RobotActions:
@@ -543,28 +574,30 @@ class RobotActions:
     def _request_grasp(self, object_type, arm):
         if self.stopped.is_set():
             raise RuntimeError("stopped")
-        if keyword(object_type, "object") == "stop":
-            raise ValueError("stop is reserved for skill cancellation")
         timeout = self.config.grasp_timeout
         self._prepare_skill_rpc(timeout)
-        return self.hand.Grasp(arm, object_type, timeout, self.config.hand_dispatch_mode)
+        return self.hand.Grasp(arm, object_type, timeout, self.config.grasp_retract_pose)
 
-    def grasp(self, object_type, arm, model=None):
+    def grasp(self, object_type, arm, event_id, model=None):
         if model is not None and self._robot_model() != model:
             self.model(model, None)
         code, data = self._request_grasp(object_type, arm)
-        if code != SKILL_SUCCESS:
-            raise RuntimeError(f"grasp {arm} failed: {code} {data}")
+        if code == SKILL_SUCCESS:
+            return True
+        if self.config.allow_grasp_failure and code in SKIPPABLE_GRASP_ERRORS:
+            emit("grasp_failed_skipped", event_id=event_id, object=object_type, arm=arm, code=code)
+            return False
+        raise RuntimeError(f"grasp {arm} failed: {code} {data}")
 
-    def place(self, placement, arm):
-        self._place_target(self.config.placements[placement], arm)
+    def place(self, placement, arm, location=None):
+        self._place_target(self.config.placements[placement], arm, location)
 
-    def _place_target(self, target, arm):
+    def _place_target(self, target, arm, location=None):
         if self.stopped.is_set():
             raise RuntimeError("stopped")
         timeout = self.config.place_timeout
         self._prepare_skill_rpc(timeout)
-        code, data = self.hand.Place(arm, target, timeout, self.config.hand_dispatch_mode)
+        code, data = self.hand.Place(arm, location or target["place_location"], timeout, target["put_type"])
         if code != SKILL_SUCCESS:
             raise RuntimeError(f"place {arm} failed: {code} {data}")
 
@@ -655,92 +688,86 @@ class RobotActions:
     def _prepare_skill_rpc(self, timeout):
         self.hand.SetTimeout(timeout + self.config.rpc_timeout + 1)
 
-    def detect(self):
+    def detect(self, classes=None):
         if self.stopped.is_set():
             raise RuntimeError("stopped")
         timeout = self.config.detection_timeout
         self._prepare_skill_rpc(timeout)
-        return self.hand.DetectObjects(timeout)
+        targets = self.config.object_labels if classes is None else classes
+        return self.hand.SequenceObjects(timeout, list(targets), self.config.sort_mode)
 
-    def organize_table(self, event_id):
+    def organize_table(self, event_id, place_location=None):
         table = self.config.table_sort
-        objects = self.detect()
-        placed = 0
+        objects = self.detect([])
+        groups = {}
         for item in objects:
-            key = keyword(item.name, "detected class")
-            arm = table.arm_by_object.get(key)
-            if arm is None:
+            key = keyword(item.class_name, "detected class")
+            skill = table.skills.get(key)
+            if skill is None:
                 continue
-            emit("table_item", event_id=event_id, object=item.name, bin=arm, arm=arm)
-            outcome, _ = self._request_grasp(item.name, arm)
-            if outcome == SKILL_UNREACHABLE:
-                alternate = "right" if arm == "left" else "left"
-                emit("table_handoff", event_id=event_id, object=item.name,
-                     arm=alternate, placement=table.handoff_placement)
-                self.grasp(item.name, alternate)
-                self.place(table.handoff_placement, alternate)
-                if self._count(self.detect(), key) != 1:
-                    raise RuntimeError(f"cannot uniquely identify the transferred object: {item.name}")
-                self.grasp(item.name, arm)
-            elif outcome != SKILL_SUCCESS:
-                raise RuntimeError(f"table grasp failed: {item.name}, result {outcome}")
-            self._place_target({"use_default": True}, arm)
-            placed += 1
-        emit("table_organized", event_id=event_id, detected=len(objects), placed=placed)
+            location = place_location or skill.placement
+            arm = self.config.placement_arm(location, skill.arm)
+            target_arm = 1 if arm == "left" else 2
+            deferred = table.strategy == "recommended_arm_first" and item.recommended_arm != target_arm
+            groups.setdefault((deferred, location, arm), []).append(key)
 
-    def sort(self, inventory, event_id):
+        placed = 0
+        skipped = 0
+        for deferred, location, arm in sorted(groups, key=lambda group: group[0]):
+            target = {"place_location": location, "put_type": 1}
+            for key in groups[deferred, location, arm]:
+                emit("table_item", event_id=event_id, object=key, bin=location, arm=arm, deferred=deferred)
+                if not self.grasp(key, arm, event_id):
+                    skipped += 1
+                    continue
+                self._place_target(target, arm)
+                placed += 1
+        emit("table_organized", event_id=event_id, detected=len(objects),
+             matched=sum(map(len, groups.values())), placed=placed, grasp_skipped=skipped)
+
+    def sort(self, inventory, event_id, place_location=None):
+        sample_classes = {keyword(sample.class_name, "sample class") for sample in inventory.identified}
+        if not sample_classes:
+            raise ValueError("no sample classes identified for sorting")
+
+        classes = sorted(sample_classes)
+        visible = self.detect(classes)
+        ordered = [item for item in visible if keyword(item.class_name, "detected class") in sample_classes]
+        if not ordered:
+            emit("sort_no_match", event_id=event_id, sample_classes=classes)
+            return
+
         skills = self.config.sort_skills
         if not skills:
-            self.sort_models(inventory.remaining, event_id)
+            self.sort_models(ordered, event_id)
             return
-        missing = sorted({item.name for item in inventory.remaining
-                          if keyword(item.name, "detected class") not in skills})
+        missing = sorted({item.class_name for item in ordered
+                          if keyword(item.class_name, "detected class") not in skills})
         if missing:
             raise ValueError(f"sorting skills missing for: {', '.join(missing)}")
-        visible = self.detect()
-        self._verify_sort(inventory, visible, event_id)
-        while inventory.remaining:
-            item = inventory.remaining[0]
-            key = keyword(item.name, "detected class")
-            count = self._count(visible, key)
-            if count == 0:
-                raise RuntimeError(f"sorting station did not detect required object: {item.name}")
+        for item in ordered:
+            key = keyword(item.class_name, "detected class")
             skill = skills[key]
-            emit("sort_item", event_id=event_id, name=item.name,
-                 object=item.name, placement=skill.placement, arm=skill.arm)
-            self.grasp(item.name, skill.arm)
-            self.place(skill.placement, skill.arm)
-            # Keep the verification pending if the camera cannot confirm this transfer.
-            inventory.check = (key, count - 1)
-            inventory.remaining.popleft()
-            visible = self.detect()
-            self._verify_sort(inventory, visible, event_id)
-
-    @staticmethod
-    def _count(visible, category):
-        return sum(keyword(item.name, "detected class") == category for item in visible)
-
-    def _verify_sort(self, inventory, visible, event_id):
-        if inventory.check is None:
-            return
-        category, max_remaining = inventory.check
-        remaining = self._count(visible, category)
-        if remaining > max_remaining:
-            raise RuntimeError(f"sorting check failed: visible count did not decrease for {category}")
-        emit("sort_verified", event_id=event_id, object=category, visible_count=remaining)
-        inventory.check = None
+            target = self.config.placements[skill.placement]
+            location = place_location or target["place_location"]
+            arm = self.config.placement_arm(location, skill.arm)
+            emit("sort_item", event_id=event_id, name=item.class_name,
+                 object=item.class_name, placement=location, arm=arm)
+            if not self.grasp(key, arm, event_id):
+                continue
+            self._place_target(target, arm, location)
 
     def sort_models(self, detections, event_id):
         models = self.config.sort_models
-        items = [(item, keyword(item.name, "detected class")) for item in detections]
-        unknown = sorted({item.name for item, key in items if key not in models})
+        items = [(item, keyword(item.class_name, "detected class")) for item in detections]
+        unknown = sorted({item.class_name for item, key in items if key not in models})
         if unknown:
             raise ValueError(f"sorting models missing for: {', '.join(unknown)}")
         for item, key in items:
             if self.stopped.is_set():
                 raise RuntimeError("stopped")
             action = models[key]
-            emit("sort_item", event_id=event_id, name=item.name, child_frame_id=item.child_frame_id,
+            emit("sort_item", event_id=event_id, name=item.class_name, child_frame_id=item.instance_id,
                  model=action.target)
             self.model(action.target, action.return_model)
 
@@ -848,7 +875,7 @@ class RobotActions:
         if not objects:
             self.speak_result(event_id, "detect_empty")
         elif "detect_success" in self.config.result_voice:
-            names = "、".join(item.name for item in objects)
+            names = "、".join(self.config.object_labels.get(item.class_name, item.class_name) for item in objects)
             self.speak_result(event_id, "detect_success", "{objects}", names)
 
     def _speak(self, event_id, text, status):
@@ -872,6 +899,7 @@ def emit(status, **fields):
 
 def run_plan(steps, event_id, actions, stopped, inventory, *, announce=True):
     validate_order(steps, inventory.ready)
+    failed_grasps = set()
     for index, step in enumerate(steps, start=1):
         if stopped.is_set():
             raise RuntimeError("stopped")
@@ -904,24 +932,32 @@ def run_plan(steps, event_id, actions, stopped, inventory, *, announce=True):
         elif step.kind == "model":
             actions.model(step.target, step.return_model)
         elif step.kind == "grasp":
-            if step.grasp_identified and (not inventory.ready or len(inventory.remaining) != 1):
+            if step.grasp_identified and (not inventory.ready or len(inventory.identified) != 1):
                 actions.speak_result(event_id, "grasp_skipped")
-                raise RuntimeError(f"identified grasp requires exactly one object, found {len(inventory.remaining)}")
-            target = inventory.remaining[0].name if step.grasp_identified else step.target
+                raise RuntimeError(f"identified grasp requires exactly one object, found {len(inventory.identified)}")
+            target = inventory.identified[0].class_name if step.grasp_identified else step.target
             if step.grasp_identified:
                 emit("grasp_identified", event_id=event_id, object=target, arm=step.arm)
             try:
-                actions.grasp(target, step.arm, step.grasp_model)
+                grasped = actions.grasp(target, step.arm, event_id, step.grasp_model)
             except Exception:
                 actions.speak_result(event_id, "grasp_failed", "{object}", target)
                 raise
-            actions.speak_result(event_id, "grasp_success", "{object}", target)
+            if grasped:
+                failed_grasps.discard(step.arm)
+            else:
+                failed_grasps.add(step.arm)
+            actions.speak_result(event_id, "grasp_success" if grasped else "grasp_failed", "{object}", target)
             if step.grasp_identified:
                 inventory.clear()
         elif step.kind == "place":
-            actions.place(step.target, step.arm)
+            if step.arm in failed_grasps:
+                failed_grasps.remove(step.arm)
+                emit("place_skipped", event_id=event_id, placement=step.target, arm=step.arm)
+            else:
+                actions.place(step.target, step.arm, step.place_location)
         elif step.kind == "organize_table":
-            actions.organize_table(event_id)
+            actions.organize_table(event_id, step.place_location)
         elif step.kind in ("detect", "identify"):
             if step.kind == "identify":
                 inventory.clear()
@@ -943,15 +979,15 @@ def run_plan(steps, event_id, actions, stopped, inventory, *, announce=True):
                     raise RuntimeError("stopped")
                 detections = detect()
             emit("detected", event_id=event_id,
-                 objects=[dict(name=o.name, child_frame_id=o.child_frame_id) for o in detections])
+                 objects=[dict(name=o.class_name, child_frame_id=o.instance_id) for o in detections])
             actions.speak_detection_result(event_id, detections)
             if not detections:
                 raise RuntimeError("no objects detected")
             if step.kind == "identify":
-                inventory.remaining.extend(detections)
+                inventory.identified.extend(detections)
                 inventory.ready = True
         else:
-            actions.sort(inventory, event_id)
+            actions.sort(inventory, event_id, step.place_location)
             inventory.clear()
     if stopped.is_set():
         raise RuntimeError("stopped")

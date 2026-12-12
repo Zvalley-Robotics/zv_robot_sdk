@@ -2,6 +2,14 @@
   "execute": true,
   "receive_instruction": true,
   "arm": "both",
+  "allow_grasp_failure": true,
+  "sort_mode": 0,
+  "object_labels": {
+    "controller": "控制器",
+    "cable": "网线",
+    "bolt": "螺栓"
+  },
+  "box_arms": {},
   "completion_voice": "任务已完成",
   "result_voice": {
     "detect_enabled": true,
@@ -25,7 +33,7 @@
     "工位二": {"scene_id": "hdgy", "navigation_model": "z01_pa_walk", "x": -5.7271, "y": 1.5869, "yaw": 2.8289}
   },
   "placements": {
-    "分拣区1": {"use_default": true}
+    "分拣区1": {"place_location": "box"}
   },
   "rules": [
     {
@@ -72,8 +80,8 @@
     }
   ],
   "sort_skills": {
-    "bolt": {"placement": "分拣区1", "arm": "right"},
-    "relay_box": {"placement": "分拣区1", "arm": "right"},
-    "workpiece": {"placement": "分拣区1", "arm": "right"}
+    "controller": {"placement": "分拣区1", "arm": "right"},
+    "cable": {"placement": "分拣区1", "arm": "right"},
+    "bolt": {"placement": "分拣区1", "arm": "right"}
   }
 }

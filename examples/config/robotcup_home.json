@@ -2,6 +2,17 @@
   "execute": true,
   "receive_instruction": true,
   "arm": "both",
+  "allow_grasp_failure": true,
+  "sort_mode": 0,
+  "object_labels": {
+    "orange": "橙子",
+    "avocado": "牛油果",
+    "apple": "苹果",
+    "strawberry": "草莓",
+    "water": "矿泉水",
+    "tea_pi": "茶π"
+  },
+  "box_arms": {},
   "completion_voice": "任务已完成",
   "result_voice": {
     "detect_enabled": true,
@@ -29,15 +40,14 @@
     "饮品取用点": {"scene_id": "htjt", "navigation_model": "z01_pa_walk", "x": -3.3481, "y": 2.8480, "yaw": -1.0107}
   },
   "placements": {
-    "水交付点": {"position": [0.45, 0.0, 0.02], "hold_sec": 0.5},
-    "茶几中转点": {"position": [0.45, 0.0, 0.02]}
+    "水交付点": {"place_location": "hand", "put_type": 2}
   },
   "table_sort": {
+    "strategy": "recommended_arm_first",
     "bins": {
-      "left": ["orange"],
-      "right": ["water", "drink"]
-    },
-    "handoff_placement": "茶几中转点"
+      "left": {"place_location": "box", "objects": ["orange", "avocado", "apple", "strawberry"]},
+      "right": {"place_location": "box", "objects": ["water", "tea_pi"]}
+    }
   },
   "rules": [
     {
@@ -69,7 +79,7 @@
       ]
     },
     {
-      "match": {"action": ["fetch"], "object": ["water", "drink"], "location": [null]},
+      "match": {"action": ["fetch"], "object": ["water", "tea_pi"], "location": [null]},
       "steps": [
 	      {"type": "wait", "seconds": 2},
         {"type": "navigate", "waypoint": "饮品取用点"},

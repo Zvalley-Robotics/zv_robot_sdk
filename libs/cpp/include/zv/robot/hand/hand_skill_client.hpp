@@ -1,11 +1,26 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
 #include <zv/robot/client/client.hpp>
 #include <zv/robot/hand/hand_skills.hpp>
 #include <zv/third_party/nlohmann_json/json.hpp>
 
 namespace zv::robot
 {
+struct HandSequenceItem
+{
+    std::string class_name;
+    std::string instance_id;
+    std::optional<std::array<double, 3>> position;
+    uint8_t recommended_arm;
+};
+
 class HandSkillClient : public Client
 {
 public:
@@ -14,26 +29,58 @@ public:
     void Init() override
     {
         SetApiVersion("1.0.0");
-        // grasp_api / place_api 已废弃，不再注册；调用 Grasp/Place 将返回 RPC_ERR_CLIENT_API_NOT_REG。
+        RegistApi(grasp_api, 0);
+        RegistApi(place_api, 0);
         RegistApi(detect_api, 0);
         RegistApi(ik_api, 0);
         RegistApi(finger_api, 0);
+        RegistApi(sequence_api, 0);
     }
 
-    [[deprecated("Grasp is deprecated; the grasp skill has been removed")]] int32_t Grasp(
-        const std::string & arm, const std::string & object, double timeout, std::string & data,
-        const std::string & dispatch_mode = "cancel_then_send")
+    int32_t Grasp(const std::string & arm, const std::string & target_class, double timeout, std::string & data,
+                  uint8_t retract_pose = 1)
     {
-        return Call(grasp_api, Json{{"arm", arm}, {"object", object}, {"timeout_s", timeout},
-            {"dispatch_mode", dispatch_mode}}.dump(), data);
+        return Call(grasp_api, Json{{"target_arm", TaskArm(arm, false)}, {"target_class", target_class},
+                    {"retract_pose", retract_pose}, {"timeout_s", timeout}}.dump(), data);
     }
 
-    [[deprecated("Place is deprecated; the place skill has been removed")]] int32_t Place(
-        const std::string & arm, const nlohmann::json & target, double timeout, std::string & data,
-        const std::string & dispatch_mode = "cancel_then_send")
+    int32_t Place(const std::string & arm, const std::string & place_location, double timeout, std::string & data,
+                  uint8_t put_type = 1)
     {
-        return Call(place_api, Json{{"arm", arm}, {"target", target}, {"timeout_s", timeout},
-            {"dispatch_mode", dispatch_mode}}.dump(), data);
+        return Call(place_api, Json{{"target_arm", TaskArm(arm, true)}, {"place_location", place_location},
+                    {"put_type", put_type}, {"timeout_s", timeout}}.dump(), data);
+    }
+
+    int32_t Sequence(const std::vector<std::string> & target_classes, double timeout, std::string & data,
+                     uint8_t sort_mode = 0)
+    {
+        return Call(sequence_api, Json{{"target_classes", target_classes}, {"sort_mode", sort_mode},
+                    {"timeout_s", timeout}}.dump(), data);
+    }
+
+    std::vector<HandSequenceItem> SequenceObjects(double timeout = 5.0,
+        const std::vector<std::string> & target_classes = {}, uint8_t sort_mode = 0)
+    {
+        std::string data;
+        const auto code = Sequence(target_classes, timeout, data, sort_mode);
+        if (code == 10) return {};  // ERR_TARGET_NOT_FOUND
+        if (code != 0) ThrowRpcError("排序", code);
+        const auto response = Json::parse(data);
+        const auto & items = response.at("items");
+        if (!items.is_array()) throw std::runtime_error("排序结果 items 应为数组");
+        std::vector<HandSequenceItem> result;
+        result.reserve(items.size());
+        for (const auto & item : items) {
+            result.push_back({item.at("class_name").get<std::string>(), item.at("instance_id").get<std::string>(),
+                              item.at("position").get<std::array<double, 3>>(), item.at("recommended_arm").get<uint8_t>()});
+        }
+        const auto classes = response.at("sorted_classes").get<std::vector<std::string>>();
+        if (!classes.empty() && !std::equal(classes.begin(), classes.end(), result.begin(), result.end(),
+                [](const auto & name, const auto & item) { return name == item.class_name; })) {
+            result.clear();
+            for (const auto & name : classes) result.push_back({name, {}, std::nullopt, 0});
+        }
+        return result;
     }
 
     int32_t Detect(double timeout, std::string & data)
@@ -95,6 +142,15 @@ private:
     static constexpr int32_t detect_api = 7803;
     static constexpr int32_t ik_api = 7804;
     static constexpr int32_t finger_api = 7805;
+    static constexpr int32_t sequence_api = 7806;
+
+    static uint8_t TaskArm(const std::string & arm, bool allow_auto)
+    {
+        if (arm == "left") return 1;
+        if (arm == "right") return 2;
+        if (allow_auto && arm == "auto") return 0;
+        throw std::invalid_argument("无效的手臂");
+    }
 
     [[noreturn]] void ThrowRpcError(const char * action, int32_t code)
     {
